@@ -122,13 +122,13 @@ func (a *App) ensureRestart(reason string) {
 	lastActiveAt := a.lastActiveAt
 	running := a.tunnelRunning
 	paused := a.tunnelPaused
+	gen := a.tunnelGen
 	a.tunnelMu.Unlock()
 
 	// Туннель мог быть остановлен или поставлен на паузу, пока мы ждали очереди.
 	if !running || paused {
 		return
 	}
-
 	now := time.Now().UnixMilli()
 	if shouldHaltRestarts(attempts, maxRestartAttempts, lastActiveAt, now, int64(restartStaleWindow/time.Millisecond)) {
 		a.handleCritical("⚠ Много неудачных перезапусков — туннель остановлен. Проверьте сеть/пароль.")
@@ -136,5 +136,5 @@ func (a *App) ensureRestart(reason string) {
 	}
 
 	a.log("↺ "+reason, "warn")
-	a.restartTunnel()
+	a.restartTunnel(gen)
 }

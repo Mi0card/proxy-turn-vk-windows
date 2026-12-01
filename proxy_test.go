@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -525,7 +526,7 @@ func TestConnAppNameFallback(t *testing.T) {
 	}
 }
 
-// ── wgDialFallbackTimeout (индикатор пинга) ──────────────────────────────────
+// ── wgDialFallbackContext (индикатор пинга) ──────────────────────────────────
 
 // Без активного туннеля fallback-dial обязан идти напрямую (не падать с
 // «туннель не активен») — иначе пинг в шапке не отображался бы до поднятия WG.
@@ -547,7 +548,7 @@ func TestWgDialFallbackNoTunnel(t *testing.T) {
 		}
 	}()
 
-	conn, err := wgDialFallbackTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	conn, err := wgDialFallbackContext(context.Background(), "tcp", ln.Addr().String(), 2*time.Second)
 	if err != nil {
 		t.Fatalf("fallback dial без туннеля: %v", err)
 	}

@@ -13,6 +13,7 @@ const state = {
   activeLogTab:   'general',
   lastPingMs:      null,
   activeTab:       'connect',
+  uiVisible:       true, // окно показано: при false логи копятся, DOM не трогаем
   activeWorkers:  0,
   totalWorkers:   0,
   connProfiles:   [],   // [{name, vk, srv, sec, n, listen, captcha_mode, obfs_mode}]
@@ -159,6 +160,7 @@ window.addEventListener('load', async () => {
   window.runtime.EventsOn('tunnel:wgconfig', onWgConfig);
   window.runtime.EventsOn('sysproxy:status', onSysProxyStatus);
   window.runtime.EventsOn('ruleset:progress', onRulesetProgress);
+  window.runtime.EventsOn('window:visibility', onWindowVisibility);
 
   // Каждый бэкенд-вызов изолирован: сбой одного не обрывает инициализацию.
   try {
@@ -975,8 +977,9 @@ function connLog(msg, lv = 'info') {
   const ts = new Date().toLocaleTimeString('ru', {hour12: false});
   const entry = {ts, msg, lv};
   pushCapped(state.connEntries, entry);
-  // Всегда добавляем в DOM — бокс может быть скрыт но данные актуальны
-  appendConnLine(entry);
+  // Вкладка может быть неактивна — DOM всё равно актуален. А скрытое окно
+  // (трей) DOM не трогает: историю отрисуем одной пачкой при показе.
+  if (state.uiVisible) appendConnLine(entry);
 }
 
 function appendConnLine({ts, msg, lv}) {
@@ -1749,6 +1752,7 @@ function log(msg, lv = 'info') {
   const ts = new Date().toLocaleTimeString('ru', {hour12: false});
   const entry = {ts, msg, lv};
   pushCapped(state.logEntries, entry);
+  if (!state.uiVisible) return; // скрытое окно: только история, без DOM
   const f = state.logFilter;
   if (f === 'all' || lv === f || (f === 'warn' && (lv === 'warn' || lv === 'error'))) {
     appendLogLine(entry);
@@ -1765,6 +1769,34 @@ function appendLogLine({ts, msg, lv}) {
   // Автопрокрутка только когда вкладка логов активна и юзер был внизу
   if (box && stick && state.activeTab === 'logs' && state.activeLogTab === 'general') {
     box.scrollTop = box.scrollHeight;
+  }
+}
+
+// Окно вернулось из трея: рисуем накопленную историю одной пачкой вместо
+// постоянных DOM-операций в скрытом WebView. Общий лог — с учётом фильтра;
+// appendLogEntryTo сам держит потолок LOG_DOM_MAX.
+function onWindowVisibility(visible) {
+  const was = state.uiVisible;
+  state.uiVisible = !!visible;
+  if (!was && state.uiVisible) renderLogsFromHistory();
+}
+
+function renderLogsFromHistory() {
+  const genBox = document.getElementById('general-log-box');
+  if (genBox) {
+    genBox.innerHTML = '';
+    const f = state.logFilter;
+    for (const e of state.logEntries.slice(-LOG_DOM_MAX)) {
+      const match = f === 'all' || e.lv === f || (f === 'warn' && (e.lv === 'warn' || e.lv === 'error'));
+      if (match) appendLogLine(e);
+    }
+    genBox.scrollTop = genBox.scrollHeight;
+  }
+  const connBox = document.getElementById('conn-log-box');
+  if (connBox) {
+    connBox.innerHTML = '';
+    for (const e of state.connEntries.slice(-LOG_DOM_MAX)) appendConnLine(e);
+    connBox.scrollTop = connBox.scrollHeight;
   }
 }
 

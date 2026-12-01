@@ -1,0 +1,341 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+)
+
+// ── Поколения туннеля: атомарность проверки и мутации ────────────────────────
+
+// Проверка поколения и запись должны быть одной секцией: устаревший хвост не
+// имеет права менять состояние нового поколения.
+func TestWithTunnelGenIsAtomicOnStaleGeneration(t *testing.T) {
+	a := &App{}
+	a.tunnelGen = 2
+
+	called := false
+	if a.withTunnelGen(1, func() { called = true }) {
+		t.Fatal("withTunnelGen вернул true для устаревшего поколения")
+	}
+	if called {
+		t.Fatal("fn вызвана для устаревшего поколения")
+	}
+
+	if !a.withTunnelGen(2, func() { a.activeWorkers = 3 }) {
+		t.Fatal("withTunnelGen отклонил текущее поколение")
+	}
+	if a.activeWorkers != 3 {
+		t.Fatalf("activeWorkers = %d, ожидалось 3", a.activeWorkers)
+	}
+}
+
+// Быстрые последовательные смены поколений: каждая запись со старым gen
+// отклоняется, поколение растёт монотонно.
+func TestFastRestartsRejectEveryStaleGeneration(t *testing.T) {
+	a := &App{}
+	for i := 0; i < 100; i++ {
+		a.tunnelMu.Lock()
+		a.tunnelRunning = true
+		old := a.tunnelGen
+		pc, ws := a.invalidateTunnelLocked()
+		cur := a.tunnelGen
+		a.tunnelMu.Unlock()
+		stopTunnelResources(pc, ws)
+
+		if cur != old+1 {
+			t.Fatalf("поколение %d → %d, ожидался шаг +1", old, cur)
+		}
+		mutated := false
+		if a.withTunnelGen(old, func() { mutated = true }) {
+			t.Fatalf("итерация %d: withTunnelGen принял устаревшее поколение %d", i, old)
+		}
+		if mutated {
+			t.Fatalf("итерация %d: устаревшее поколение изменило состояние", i)
+		}
+		if !a.withTunnelGen(cur, func() { a.activeWorkers = i }) {
+			t.Fatalf("итерация %d: текущее поколение %d отклонено", i, cur)
+		}
+	}
+}
+
+// Устаревшая finalizeTunnel закрывает только собственный канал: канал нового
+// поколения и указатель на него не задеваются.
+func TestSignalFinalizeClosesOnlyOwnChannel(t *testing.T) {
+	a := &App{}
+	oldDone := make(chan struct{})
+	newDone := make(chan struct{})
+	a.finalizeDone = newDone
+
+	a.signalFinalize(oldDone) // финализация уже устаревшего поколения
+
+	select {
+	case <-oldDone:
+	default:
+		t.Fatal("собственный канал завершения не закрыт")
+	}
+	select {
+	case <-newDone:
+		t.Fatal("закрыт канал нового поколения")
+	default:
+	}
+	if a.finalizeDone != newDone {
+		t.Fatal("указатель на канал нового поколения затёрт")
+	}
+
+	a.signalFinalize(newDone)
+	select {
+	case <-newDone:
+	default:
+		t.Fatal("канал текущего поколения не закрыт")
+	}
+	if a.finalizeDone != nil {
+		t.Fatal("finalizeDone должен быть обнулён после закрытия своего канала")
+	}
+
+	// nil-канал (финализации не было) — no-op, без паники.
+	a.signalFinalize(nil)
+}
+
+func TestSetActiveWorkersIgnoresStaleGen(t *testing.T) {
+	a := &App{}
+	a.tunnelGen = 5
+	a.activeWorkers = 2
+	a.totalWorkers = 8
+
+	if a.setActiveWorkers(4, 0) {
+		t.Fatal("устаревшее поколение опубликовало воркеров")
+	}
+	if a.activeWorkers != 2 {
+		t.Fatalf("activeWorkers = %d, ожидалось 2", a.activeWorkers)
+	}
+	if !a.setActiveWorkers(5, 3) {
+		t.Fatal("текущее поколение не опубликовало воркеров")
+	}
+	if a.activeWorkers != 3 {
+		t.Fatalf("activeWorkers = %d, ожидалось 3", a.activeWorkers)
+	}
+}
+
+func TestCheckCircuitBreakerIgnoresStaleGen(t *testing.T) {
+	a := &App{}
+	a.tunnelGen = 5
+
+	a.checkCircuitBreaker("flood control", 4)
+	if a.floodCount != 0 {
+		t.Fatalf("floodCount = %d после устаревшей строки, ожидался 0", a.floodCount)
+	}
+
+	a.checkCircuitBreaker("flood control", 5)
+	if a.floodCount != 1 {
+		t.Fatalf("floodCount = %d после текущей строки, ожидался 1", a.floodCount)
+	}
+}
+
+// Поздний вывод старого процесса не должен менять состояние нового: пайпы
+// дочитываются до EOF, но все мутации отбрасываются.
+func TestLateStreamOutputOfOldProcessDoesNotMutateState(t *testing.T) {
+	a := &App{}
+	a.tunnelGen = 3
+	a.tunnelRunning = true
+	a.activeWorkers = 10
+	a.totalWorkers = 10
+	a.lastTrafficMB = 1
+
+	late := strings.Join([]string{
+		"[СТАТИСТИКА] активных: 0",
+		"[СТАТИСТИКА] трафик: 999.9 МБ",
+		"диспетчер: всего: 3",
+		"[ВОРКЕР #1] context deadline exceeded",
+		"flood control",
+		"WireGuard Конфиг",
+		"╚══════════════════",
+	}, "\n") + "\n"
+
+	a.readStream(strings.NewReader(late), time.Now(), 2) // поколение 2 устарело
+
+	if a.activeWorkers != 10 {
+		t.Fatalf("activeWorkers = %d, ожидалось 10", a.activeWorkers)
+	}
+	if a.lastTrafficMB != 1 {
+		t.Fatalf("lastTrafficMB = %v, ожидалось 1", a.lastTrafficMB)
+	}
+	if a.floodCount != 0 || a.refusedCount != 0 || a.mismatchCount != 0 {
+		t.Fatalf("счётчики circuit breaker изменились: flood=%d refused=%d mismatch=%d",
+			a.floodCount, a.refusedCount, a.mismatchCount)
+	}
+	if a.deadlineWorkers != nil {
+		t.Fatalf("deadlineWorkers заполнены: %v", a.deadlineWorkers)
+	}
+}
+
+// Результат капчи, закрытой уже после перезапуска, не должен попасть в stdin
+// нового процесса.
+type bufWriteCloser struct{ *bytes.Buffer }
+
+func (bufWriteCloser) Close() error { return nil }
+
+func TestSendTunnelCommandGenDoesNotWriteToNewStdin(t *testing.T) {
+	var buf bytes.Buffer
+	a := &App{tunnelStdin: bufWriteCloser{&buf}}
+	a.tunnelGen = 2
+
+	if a.sendTunnelCommandGen(1, "CAPTCHA_RESULT|old") {
+		t.Fatal("команда устаревшего поколения принята")
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("stdin нового процесса получил %q", buf.String())
+	}
+
+	if !a.sendTunnelCommandGen(2, "CAPTCHA_RESULT|new") {
+		t.Fatal("команда текущего поколения отклонена")
+	}
+	if got := buf.String(); got != "CAPTCHA_RESULT|new\n" {
+		t.Fatalf("stdin = %q, ожидалось %q", got, "CAPTCHA_RESULT|new\n")
+	}
+}
+
+// Рестарт, вызванный для уже сменившегося поколения, не должен трогать
+// состояние и запускать процесс.
+func TestRestartTunnelIgnoresStaleGeneration(t *testing.T) {
+	a := &App{}
+	a.tunnelGen = 4
+	a.tunnelRunning = true
+	a.lastTunnelParams = &tunnelParams{vk: "vk"}
+
+	a.restartTunnel(3) // поколение уже сменилось
+
+	a.tunnelMu.Lock()
+	attempts := a.restartAttempts
+	running := a.tunnelRunning
+	a.tunnelMu.Unlock()
+	if attempts != 0 {
+		t.Fatalf("restartAttempts = %d, ожидалось 0", attempts)
+	}
+	if !running {
+		t.Fatal("состояние туннеля изменено устаревшим рестартом")
+	}
+}
+
+// ── Поколение netstack ───────────────────────────────────────────────────────
+
+// Остановка во время запуска netstack: StartWGTunnel для остановленной сессии
+// не должен воскрешать устройство.
+func TestStopDuringNetstackStartRejectsStaleInstall(t *testing.T) {
+	StopWGTunnel()
+	SetWGTunnelGeneration(7) // «процесс поколения 7 печатает конфиг»
+	StopWGTunnel()           // пользователь остановил туннель
+
+	err := StartWGTunnel("не конфиг", nil, 7)
+	if !errors.Is(err, errWGTunnelStale) {
+		t.Fatalf("StartWGTunnel err = %v, ожидался errWGTunnelStale", err)
+	}
+	if WGTunnelActive() {
+		t.Fatal("netstack остановленной сессии поднят")
+	}
+}
+
+// Ошибка создания нового устройства не должна оставлять active=true.
+func TestStartWGTunnelClearsActiveOnParseError(t *testing.T) {
+	StopWGTunnel()
+	SetWGTunnelGeneration(1)
+	wgTun.mu.Lock()
+	wgTun.active = true // эмулируем живое поколение
+	wgTun.mu.Unlock()
+
+	err := StartWGTunnel("не конфиг", nil, 1)
+	if err == nil {
+		t.Fatal("ожидалась ошибка парсинга конфига")
+	}
+	if WGTunnelActive() {
+		t.Fatal("active не сброшен при ошибке создания устройства")
+	}
+}
+
+// Смена поколения атомарно снимает устройство предыдущего.
+func TestSetWGTunnelGenerationDropsOldDeviceState(t *testing.T) {
+	StopWGTunnel()
+	SetWGTunnelGeneration(5)
+	wgTun.mu.Lock()
+	wgTun.active = true
+	wgTun.mu.Unlock()
+
+	SetWGTunnelGeneration(6)
+
+	if WGTunnelActive() {
+		t.Fatal("устройство предыдущего поколения осталось активным")
+	}
+	wgTun.mu.Lock()
+	gen := wgTun.gen
+	wgTun.mu.Unlock()
+	if gen != 6 {
+		t.Fatalf("wgTun.gen = %d, ожидалось 6", gen)
+	}
+}
+
+// Остановка, пришедшая из старого поколения, не должна снимать netstack,
+// который уже поднялся для нового процесса.
+func TestStopWGTunnelForGenerationSkipsNewerSession(t *testing.T) {
+	StopWGTunnel()
+	SetWGTunnelGeneration(8)
+	wgTun.mu.Lock()
+	wgTun.active = true
+	wgTun.mu.Unlock()
+
+	stopWGTunnelForGeneration(7)
+	if !WGTunnelActive() {
+		t.Fatal("остановка старого поколения сняла устройство нового")
+	}
+
+	stopWGTunnelForGeneration(8)
+	if WGTunnelActive() {
+		t.Fatal("устройство своего поколения не снято")
+	}
+}
+
+// Отмена контекста (перезапуск/остановка) должна прерывать dial сразу, а не
+// ждать 30-секундный таймаут.
+func TestWgDialFallbackContextCancel(t *testing.T) {
+	StopWGTunnel()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	start := time.Now()
+	_, err := wgDialFallbackContext(ctx, "tcp", "192.0.2.1:80", 30*time.Second)
+	if err == nil {
+		t.Fatal("ожидалась ошибка отменённого контекста")
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("dial не прервался по отмене: %v", elapsed)
+	}
+}
+
+// ── Поллинг окна ─────────────────────────────────────────────────────────────
+
+func TestMinimizePollInterval(t *testing.T) {
+	cases := []struct {
+		name             string
+		visible, enabled bool
+		trayOK           bool
+		want             time.Duration
+	}{
+		{"видимо, опция включена", true, true, true, minimizePollActive},
+		{"скрыто в трее", false, true, true, minimizePollHidden},
+		{"опция выключена", true, false, true, minimizePollHidden},
+		{"трей недоступен", true, true, false, minimizePollHidden},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := minimizePollInterval(c.visible, c.enabled, c.trayOK); got != c.want {
+				t.Fatalf("minimizePollInterval(%v,%v,%v) = %v, ожидалось %v",
+					c.visible, c.enabled, c.trayOK, got, c.want)
+			}
+		})
+	}
+}
+
+var _ io.WriteCloser = bufWriteCloser{}

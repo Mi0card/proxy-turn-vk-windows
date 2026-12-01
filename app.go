@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -27,7 +28,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const AppVersion = "0.3.3"
+const AppVersion = "0.3.4"
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
@@ -125,7 +126,14 @@ type App struct {
 	lastTrafficMB float64
 	lastStatTime  time.Time
 	wgConfPath    string // путь к wg-turn.conf рядом с wdtt-client.exe
-	pingStop      chan struct{}
+	pingCtx       context.Context
+	pingCancel    context.CancelFunc
+
+	// tunnelGen — поколение экземпляра туннельного процесса (под tunnelMu).
+	// Растёт при каждой смене экземпляра; асинхронные хвосты (readStream,
+	// pingLoop, watchdog, captcha-callback, запуск netstack) несут своё
+	// поколение и не пишут в состояние, если оно уже сменилось.
+	tunnelGen uint64
 
 	// Watchdog + Circuit Breaker
 	watchdogStop     chan struct{}
@@ -158,7 +166,8 @@ type App struct {
 	// рестартовал бы бесконечно).
 	lastDeadRestartAt time.Time
 
-	// Финализация туннеля: канал закрывается когда finalizeTunnel завершается.
+	// Финализация туннеля: канал принадлежит конкретному поколению и
+	// закрывается только его собственной finalizeTunnel.
 	finalizeDone chan struct{}
 
 	// Закрытие
@@ -390,6 +399,7 @@ func (a *App) hideWindowToTray() {
 	if a.ctx != nil {
 		runtime.WindowHide(a.ctx)
 	}
+	a.emitWindowVisible(false)
 	trayUpdateStatus(a)
 }
 
@@ -401,7 +411,34 @@ func (a *App) showWindowFromTray() {
 		runtime.WindowUnminimise(a.ctx)
 		runtime.WindowShow(a.ctx)
 	}
+	a.emitWindowVisible(true)
 	trayUpdateStatus(a)
+}
+
+// emitWindowVisible сообщает фронтенду о видимости окна: скрытый WebView не
+// должен превращать поток логов в DOM-узлы, он копит историю и рисует её одной
+// пачкой при показе (см. frontend/main.js onWindowVisibility).
+func (a *App) emitWindowVisible(visible bool) {
+	if a.ctx == nil {
+		return
+	}
+	runtime.EventsEmit(a.ctx, "window:visibility", visible)
+}
+
+// Частота поллинга сворачивания окна: пока окно видимо и фича включена —
+// 300 мс; иначе 2 с (обращения к оконной подсистеме фактически не нужны, но
+// цикл должен замечать включение опции/показ окна).
+const (
+	minimizePollActive = 300 * time.Millisecond
+	minimizePollHidden = 2 * time.Second
+)
+
+// minimizePollInterval выбирает период опроса по текущему состоянию окна.
+func minimizePollInterval(visible, enabled, trayOK bool) time.Duration {
+	if visible && enabled && trayOK {
+		return minimizePollActive
+	}
+	return minimizePollHidden
 }
 
 // watchMinimize следит за состоянием окна и прячет его в трей при
@@ -409,17 +446,25 @@ func (a *App) showWindowFromTray() {
 // о сворачивании окна, поэтому используем поллинг runtime.WindowIsMinimised
 // (на Windows — IsIconic, на macOS — isMiniaturized).
 func (a *App) watchMinimize() {
-	ticker := time.NewTicker(300 * time.Millisecond)
-	defer ticker.Stop()
+	timer := time.NewTimer(minimizePollInterval(a.windowVisible.Load(), a.getCfg().TrayOnMinimize, trayAvailable()))
+	defer timer.Stop()
 	wasMin := false
 	for {
 		select {
-		case <-ticker.C:
+		case <-timer.C:
+			// Окно скрыто в трее или опция выключена — не трогаем оконную
+			// подсистему и не копим ложное «свёрнуто».
+			if !a.windowVisible.Load() || !a.getCfg().TrayOnMinimize || !trayAvailable() {
+				wasMin = false
+				timer.Reset(minimizePollHidden)
+				continue
+			}
 			min := runtime.WindowIsMinimised(a.ctx)
-			if min && !wasMin && a.windowVisible.Load() && a.getCfg().TrayOnMinimize && trayAvailable() {
+			if min && !wasMin {
 				a.hideWindowToTray()
 			}
 			wasMin = min
+			timer.Reset(minimizePollActive)
 		case <-a.minPollStop:
 			return
 		}
@@ -1172,12 +1217,18 @@ func (a *App) TunnelStart(
 		return err.Error()
 	}
 
+	// Новое поколение: всё, что было поднято для предыдущего процесса,
+	// снимается атомарно (под wgTun.mu) до старта чтения его конфига.
+	a.tunnelGen++
+	gen := a.tunnelGen
+	SetWGTunnelGeneration(gen)
+
 	a.tunnelProc = cmd
 	a.tunnelStdin = stdin
 	a.tunnelRunning = true
 	a.tunnelPaused = false
-	a.pingStop = make(chan struct{})
-	go a.pingLoop(a.pingStop)
+	a.pingCtx, a.pingCancel = context.WithCancel(context.Background())
+	go a.pingLoop(a.pingCtx, gen)
 	// Сохраняем параметры для автоперезапуска
 	a.lastTunnelParams = &tunnelParams{vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode}
 	a.procStartedAt = time.Now().UnixMilli()
@@ -1189,7 +1240,7 @@ func (a *App) TunnelStart(
 	a.deadlineWorkers = nil
 	a.lastCBReset = 0
 	a.watchdogStop = make(chan struct{})
-	go a.watchdog(a.watchdogStop)
+	go a.watchdog(a.watchdogStop, gen)
 
 	startTs := time.Now()
 
@@ -1212,21 +1263,22 @@ func (a *App) TunnelStart(
 
 	// Читаем оба потока; финализируем только после того, как оба пайпа дочитаны
 	// до EOF (требование os/exec — нельзя звать Wait() во время чтения пайпов).
-	a.finalizeDone = make(chan struct{})
+	done := make(chan struct{})
+	a.finalizeDone = done
 	var streamsWG sync.WaitGroup
 	streamsWG.Add(2)
-	go func() { defer streamsWG.Done(); a.readStream(stderr, startTs) }() // логи go_client
-	go func() { defer streamsWG.Done(); a.readStream(stdout, startTs) }() // WireGuard конфиг
+	go func() { defer streamsWG.Done(); a.readStream(stderr, startTs, gen) }() // логи go_client
+	go func() { defer streamsWG.Done(); a.readStream(stdout, startTs, gen) }() // WireGuard конфиг
 	go func() {
 		streamsWG.Wait()
 		cmd.Wait()
-		a.finalizeTunnel(cmd, startTs)
+		a.finalizeTunnel(cmd, startTs, gen, done)
 	}()
 
 	return ""
 }
 
-func (a *App) readStream(r io.Reader, startTs time.Time) {
+func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			a.log(fmt.Sprintf("   [паника в readStream] %v", rec), "error")
@@ -1246,6 +1298,13 @@ func (a *App) readStream(r io.Reader, startTs time.Time) {
 	for scanner.Scan() {
 		line := scanner.Text()
 		if line == "" {
+			continue
+		}
+
+		// Хвост старого поколения: дочитываем пайп до EOF (иначе cmd.Wait не
+		// завершится), но состояние нового поколения не трогаем. Это дешёвый
+		// early-out; атомарность каждой мутации ниже обеспечивает withTunnelGen.
+		if !a.tunnelGenCurrent(gen) {
 			continue
 		}
 
@@ -1283,12 +1342,7 @@ func (a *App) readStream(r io.Reader, startTs time.Time) {
 				if m[3] != "" {
 					n, _ = strconv.Atoi(m[3])
 				}
-				a.tunnelMu.Lock()
-				a.activeWorkers = n
-				total := a.totalWorkers
-				a.tunnelMu.Unlock()
-				runtime.EventsEmit(a.ctx, "tunnel:workers", WorkerStats{Active: n, Total: total})
-				trayUpdateStatus(a)
+				a.setActiveWorkers(gen, n)
 			}
 			// Парсим трафик и считаем скорость
 			if m := reTraffic.FindStringSubmatch(line); m != nil {
@@ -1301,24 +1355,7 @@ func (a *App) readStream(r io.Reader, startTs time.Time) {
 				case strings.Contains(unit, "GB") || strings.Contains(unit, "ГБ"):
 					currentMB *= 1024
 				}
-				a.tunnelMu.Lock()
-				now := time.Now()
-				var speedKBs float64
-				if !a.lastStatTime.IsZero() && now.Sub(a.lastStatTime) > 0 {
-					diff := currentMB - a.lastTrafficMB
-					if diff < 0 {
-						diff = 0
-					}
-					dt := now.Sub(a.lastStatTime).Seconds()
-					speedKBs = (diff * 1024) / dt
-				}
-				a.lastTrafficMB = currentMB
-				a.lastStatTime = now
-				a.tunnelMu.Unlock()
-				runtime.EventsEmit(a.ctx, "tunnel:stats", map[string]interface{}{
-					"trafficMB": currentMB,
-					"speedKBs":  speedKBs,
-				})
+				a.publishTraffic(gen, currentMB)
 			}
 			continue
 		}
@@ -1344,9 +1381,15 @@ func (a *App) readStream(r io.Reader, startTs time.Time) {
 			runtime.EventsEmit(a.ctx, "tunnel:captcha", "webview")
 			baseDir := a.baseDir
 			go openCaptchaWebView(redirectURI, baseDir, func(result string) {
-				a.captchaOpen.Store(false)
-				a.TunnelSendCaptcha(result)
-				runtime.EventsEmit(a.ctx, "tunnel:captcha:done", nil)
+				// Флаг капчи принадлежит поколению: позднее закрытие окна не
+				// должно разблокировать капчу нового процесса.
+				a.withTunnelGen(gen, func() { a.captchaOpen.Store(false) })
+				// Поздний результат (окно закрыли уже после перезапуска) не
+				// должен попасть в stdin нового процесса.
+				a.sendTunnelCommandGen(gen, "CAPTCHA_RESULT|"+result)
+				if a.ctx != nil && a.tunnelGenCurrent(gen) {
+					runtime.EventsEmit(a.ctx, "tunnel:captcha:done", nil)
+				}
 			})
 			continue
 		}
@@ -1371,19 +1414,14 @@ func (a *App) readStream(r io.Reader, startTs time.Time) {
 				} else if m[2] != "" {
 					n, _ = strconv.Atoi(m[2])
 				}
-				a.tunnelMu.Lock()
-				a.activeWorkers = n
-				total := a.totalWorkers
-				a.tunnelMu.Unlock()
-				runtime.EventsEmit(a.ctx, "tunnel:workers", WorkerStats{Active: n, Total: total})
-				trayUpdateStatus(a)
+				a.setActiveWorkers(gen, n)
 			}
 		}
 
 		label, level := a.classifyLine(line)
 
 		// Circuit Breaker — проверяем строку на критические ошибки
-		a.checkCircuitBreaker(line)
+		a.checkCircuitBreaker(line, gen)
 
 		// WireGuard конфиг — читаем файл когда go_client сообщает о сохранении
 		if strings.Contains(line, "[КОНФИГ]") && strings.Contains(line, "wg-turn.conf") {
@@ -1393,10 +1431,19 @@ func (a *App) readStream(r io.Reader, startTs time.Time) {
 			if confPath != "" {
 				if data, err := os.ReadFile(confPath); err == nil {
 					conf := strings.TrimSpace(string(data))
-					runtime.EventsEmit(a.ctx, "tunnel:wgconfig", conf)
-					// Поднимаем WireGuard userspace для прокси
+					if a.ctx != nil && a.tunnelGenCurrent(gen) {
+						runtime.EventsEmit(a.ctx, "tunnel:wgconfig", conf)
+					}
+					dns := ParseDNSOverride(a.getCfg().DNS)
+					// Поднимаем WireGuard userspace для прокси. Поколение
+					// проверяет StartWGTunnel под wgTun.mu — конфиг старого
+					// процесса не заменит устройство нового.
 					go func() {
-						if err := StartWGTunnel(conf, ParseDNSOverride(a.getCfg().DNS)); err != nil {
+						err := StartWGTunnel(conf, dns, gen)
+						if errors.Is(err, errWGTunnelStale) {
+							return
+						}
+						if err != nil {
 							a.log("   [WG] Ошибка netstack: "+err.Error(), "warn")
 						} else {
 							a.log("   [WG] Userspace туннель активен — прокси работает через туннель.", "success")
@@ -1415,6 +1462,9 @@ func (a *App) readStream(r io.Reader, startTs time.Time) {
 		// Финальный статус
 		if level == "success" && strings.Contains(line, "═══") {
 			total := time.Since(startTs).Seconds()
+			if !a.tunnelGenCurrent(gen) {
+				continue
+			}
 			a.log("   "+line, "success")
 			a.log(fmt.Sprintf("   ✔  Подключено за %.1fs", total), "success")
 			continue
@@ -1424,45 +1474,150 @@ func (a *App) readStream(r io.Reader, startTs time.Time) {
 	}
 }
 
-// finalizeTunnel выполняется один раз при завершении процесса туннеля
-// (guard через a.tunnelRunning и идентичность proc). Освобождает ресурсы и
-// снимает системный прокси. Сверка proc с a.tunnelProc защищает от гонки с
-// restartTunnel: если пока читались завершающиеся пайпы старого процесса
-// watchdog уже запустил новый, эта финализация не должна затирать его состояние.
-func (a *App) finalizeTunnel(proc *exec.Cmd, startTs time.Time) {
-	defer func() {
-		a.tunnelMu.Lock()
-		if a.finalizeDone != nil {
-			close(a.finalizeDone)
-			a.finalizeDone = nil
-		}
-		a.tunnelMu.Unlock()
-	}()
+// ── Поколения туннеля ─────────────────────────────────────────────────────────
+//
+// Каждый запуск wdtt-client — отдельное поколение. Асинхронные хвосты старого
+// поколения (чтение пайпов, ping, watchdog, captcha-callback, установка
+// netstack) доживают до момента, когда состояние уже принадлежит новому.
+// Поэтому любая их запись проходит через withTunnelGen: проверка поколения и
+// мутация — одна критическая секция, иначе между ними успевает пройти
+// перезапуск (проверка «до» ничего не гарантирует).
 
+// tunnelGenCurrent — advisory-проверка (только чтобы пропустить бесполезную
+// работу). Гарантии корректности даёт withTunnelGen.
+func (a *App) tunnelGenCurrent(gen uint64) bool {
 	a.tunnelMu.Lock()
-	if !a.tunnelRunning || a.tunnelProc != proc { // уже финализировано или это уже другой (перезапущенный) процесс
-		a.tunnelMu.Unlock()
-		return
+	defer a.tunnelMu.Unlock()
+	return a.tunnelGen == gen
+}
+
+// withTunnelGen выполняет fn под tunnelMu, только если поколение gen текущее.
+// Возвращает false, если fn не вызывалась.
+func (a *App) withTunnelGen(gen uint64, fn func()) bool {
+	a.tunnelMu.Lock()
+	defer a.tunnelMu.Unlock()
+	if a.tunnelGen != gen {
+		return false
 	}
+	fn()
+	return true
+}
+
+// invalidateTunnelLocked помечает текущий экземпляр устаревшим (поколение +1)
+// и сбрасывает его состояние. Требует tunnelMu. Возвращает ресурсы, которые
+// нельзя останавливать под замком.
+func (a *App) invalidateTunnelLocked() (context.CancelFunc, chan struct{}) {
+	a.tunnelGen++
 	a.tunnelRunning = false
 	a.tunnelPaused = false
 	a.tunnelProc = nil
 	a.tunnelStdin = nil
 	a.lastTrafficMB = 0
 	a.lastStatTime = time.Time{}
-	ps := a.pingStop
-	a.pingStop = nil
+	a.captchaOpen.Store(false)
+	pc := a.pingCancel
+	a.pingCancel = nil
+	a.pingCtx = nil
 	ws := a.watchdogStop
 	a.watchdogStop = nil
-	totalWorkers := a.totalWorkers
-	a.tunnelMu.Unlock()
+	return pc, ws
+}
 
-	if ps != nil {
-		close(ps)
+// stopTunnelResources останавливает ping/watchdog поколения вне tunnelMu.
+// cancel идемпотентен, канал закрывается один раз: invalidate забирает его
+// из состояния.
+func stopTunnelResources(pc context.CancelFunc, ws chan struct{}) {
+	if pc != nil {
+		pc()
 	}
 	if ws != nil {
 		close(ws)
 	}
+}
+
+// signalFinalize закрывает канал завершения конкретного поколения и обнуляет
+// общий указатель только если он всё ещё указывает на этот канал. Вызывается
+// и для устаревшего поколения: ожидающие получают свой сигнал, новый канал
+// не задевается.
+func (a *App) signalFinalize(done chan struct{}) {
+	if done == nil {
+		return
+	}
+	a.tunnelMu.Lock()
+	defer a.tunnelMu.Unlock()
+	close(done)
+	if a.finalizeDone == done {
+		a.finalizeDone = nil
+	}
+}
+
+// setActiveWorkers публикует число активных воркеров поколения gen. Проверка
+// поколения и запись — одна секция; события отправляются после неё.
+func (a *App) setActiveWorkers(gen uint64, n int) bool {
+	var total int
+	ok := a.withTunnelGen(gen, func() {
+		a.activeWorkers = n
+		total = a.totalWorkers
+	})
+	if ok && a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "tunnel:workers", WorkerStats{Active: n, Total: total})
+		trayUpdateStatus(a)
+	}
+	return ok
+}
+
+// publishTraffic обновляет счётчик трафика и скорость поколения gen.
+func (a *App) publishTraffic(gen uint64, currentMB float64) bool {
+	var speedKBs float64
+	ok := a.withTunnelGen(gen, func() {
+		now := time.Now()
+		if !a.lastStatTime.IsZero() && now.Sub(a.lastStatTime) > 0 {
+			diff := currentMB - a.lastTrafficMB
+			if diff < 0 {
+				diff = 0
+			}
+			speedKBs = (diff * 1024) / now.Sub(a.lastStatTime).Seconds()
+		}
+		a.lastTrafficMB = currentMB
+		a.lastStatTime = now
+	})
+	if ok && a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "tunnel:stats", map[string]interface{}{
+			"trafficMB": currentMB,
+			"speedKBs":  speedKBs,
+		})
+	}
+	return ok
+}
+
+// sendTunnelCommandGen пишет команду в stdin поколения gen. Поздний callback
+// (например, капча, закрытая уже после перезапуска) не должен попадать в stdin
+// нового процесса.
+func (a *App) sendTunnelCommandGen(gen uint64, cmd string) bool {
+	return a.withTunnelGen(gen, func() {
+		if a.tunnelStdin != nil {
+			fmt.Fprintln(a.tunnelStdin, cmd)
+		}
+	})
+}
+
+// finalizeTunnel выполняется один раз при завершении процесса туннеля.
+// Канал завершения принадлежит этому поколению и закрывается всегда — даже
+// если поколение уже устарело (иначе ожидающие не разблокируются). Состояние
+// трогается только если это всё ещё текущий экземпляр процесса.
+func (a *App) finalizeTunnel(proc *exec.Cmd, startTs time.Time, gen uint64, done chan struct{}) {
+	defer a.signalFinalize(done)
+
+	a.tunnelMu.Lock()
+	if a.tunnelGen != gen || a.tunnelProc != proc { // уже инвалидировано перезапуском/остановкой
+		a.tunnelMu.Unlock()
+		return
+	}
+	pc, ws := a.invalidateTunnelLocked()
+	totalWorkers := a.totalWorkers
+	a.tunnelMu.Unlock()
+
+	stopTunnelResources(pc, ws)
 
 	// Системный прокси остаётся включённым, но без туннеля запросы будут отклоняться.
 	if a.sysProxyOn.Load() {
@@ -1489,10 +1644,16 @@ func (a *App) tunnelSend(cmd string) {
 
 // ── Circuit Breaker — разбор строк лога ───────────────────────────────────────
 
-func (a *App) checkCircuitBreaker(line string) {
+func (a *App) checkCircuitBreaker(line string, gen uint64) {
 	ll := strings.ToLower(line)
 	a.tunnelMu.Lock()
 	defer a.tunnelMu.Unlock()
+
+	// Проверка поколения и правка счётчиков — одна секция: иначе рестарт,
+	// прошедший между ними, получил бы мусорные счётчики от старого процесса.
+	if a.tunnelGen != gen {
+		return
+	}
 
 	// Сброс счётчиков каждые 60 секунд (как в Android)
 	now := time.Now().UnixMilli()
@@ -1617,7 +1778,7 @@ func (a *App) handleCritical(msg string) {
 
 // ── Watchdog ──────────────────────────────────────────────────────────────────
 
-func (a *App) watchdog(stop chan struct{}) {
+func (a *App) watchdog(stop chan struct{}, gen uint64) {
 	defer func() { recover() }()
 
 	// Даём 10 секунд на старт
@@ -1636,10 +1797,15 @@ func (a *App) watchdog(stop chan struct{}) {
 		case <-stop:
 			return
 		case <-ticker.C:
+			// Watchdog старого поколения не должен наблюдать за новым процессом.
+			if !a.tunnelGenCurrent(gen) {
+				return
+			}
 			a.tunnelMu.Lock()
 			proc := a.tunnelProc
 			running := a.tunnelRunning
 			workers := a.activeWorkers
+			attempts := a.restartAttempts
 			a.tunnelMu.Unlock()
 
 			if !running {
@@ -1649,15 +1815,16 @@ func (a *App) watchdog(stop chan struct{}) {
 			// Процесс упал — перезапускаем
 			if proc == nil || proc.ProcessState != nil {
 				backoff := a.calcBackoff()
-				a.log(fmt.Sprintf("⚠ Процесс упал. Перезапуск через %ds (попытка %d)...", backoff/1000, a.restartAttempts+1), "warn")
+				a.log(fmt.Sprintf("⚠ Процесс упал. Перезапуск через %ds (попытка %d)...", backoff/1000, attempts+1), "warn")
 				time.Sleep(time.Duration(backoff) * time.Millisecond)
-				a.tunnelMu.Lock()
-				stillRunning := a.tunnelRunning
-				sameProc := a.tunnelProc == proc
-				a.tunnelMu.Unlock()
-				// sameProc: если за время бэкоффа уже случился перезапуск (wake/breaker) —
-				// не дублируем его, процесс под нашим наблюдением уже заменился.
-				if stillRunning && sameProc {
+				// sameProc: если за время бэкоффа уже случился перезапуск
+				// (wake/breaker) — не дублируем его. Проверка поколения и
+				// процесса — в одной секции.
+				restart := false
+				a.withTunnelGen(gen, func() {
+					restart = a.tunnelRunning && a.tunnelProc == proc
+				})
+				if restart {
 					a.ensureRestart("⚠ Процесс упал. Перезапуск...")
 				}
 				return
@@ -1668,20 +1835,21 @@ func (a *App) watchdog(stop chan struct{}) {
 				if zeroWorkersSince == 0 {
 					zeroWorkersSince = time.Now().UnixMilli()
 				} else if time.Now().UnixMilli()-zeroWorkersSince > 90_000 {
-					a.log("⚠ Зомби-процесс (0 воркеров 90с). Перезапуск...", "warn")
-					a.tunnelMu.Lock()
-					sameProc := a.tunnelProc == proc
-					a.tunnelMu.Unlock()
-					if sameProc {
+					restart := false
+					a.withTunnelGen(gen, func() {
+						restart = a.tunnelProc == proc
+					})
+					if restart {
+						a.log("⚠ Зомби-процесс (0 воркеров 90с). Перезапуск...", "warn")
 						a.ensureRestart("Зомби-процесс (0 воркеров 90с)")
 					}
 					return
 				}
 			} else {
 				zeroWorkersSince = 0
-				a.tunnelMu.Lock()
-				a.restartAttempts = 0
-				a.tunnelMu.Unlock()
+				a.withTunnelGen(gen, func() {
+					a.restartAttempts = 0
+				})
 			}
 		}
 	}
@@ -1701,10 +1869,24 @@ func (a *App) calcBackoff() int64 {
 	return backoff
 }
 
-func (a *App) restartTunnel() {
+// restartFinalizeWait — сколько ждём финализацию старого процесса после Kill.
+// Обычно пайпы доходят до EOF за доли секунды; таймаут — страховка от зависшего
+// чтения, после него поколение инвалидируется принудительно.
+const restartFinalizeWait = 3 * time.Second
+
+// restartTunnel перезапускает туннель с теми же параметрами. gen — поколение,
+// за которое ручался вызывающий: если оно уже сменилось (кто-то успел
+// остановить/перезапустить туннель), рестарт отменяется.
+func (a *App) restartTunnel(gen uint64) {
 	a.tunnelMu.Lock()
+	if a.tunnelGen != gen || !a.tunnelRunning || a.tunnelPaused {
+		a.tunnelMu.Unlock()
+		return
+	}
 	params := a.lastTunnelParams
 	a.restartAttempts++
+	proc := a.tunnelProc
+	done := a.finalizeDone
 	a.tunnelMu.Unlock()
 
 	if params == nil {
@@ -1712,32 +1894,32 @@ func (a *App) restartTunnel() {
 	}
 
 	a.log("↺ Перезапуск туннеля...", "warn")
-	// Убиваем старый процесс
-	a.tunnelMu.Lock()
-	proc := a.tunnelProc
-	a.tunnelMu.Unlock()
 	if proc != nil && proc.Process != nil {
 		proc.Process.Kill()
 	}
 
-	// Ждём завершения
-	time.Sleep(1 * time.Second)
+	// Ждём финализацию старого поколения, а не фиксированную паузу.
+	if done != nil {
+		timer := time.NewTimer(restartFinalizeWait)
+		select {
+		case <-done:
+		case <-timer.C:
+			a.log("⚠ Финализация старого процесса не завершилась за 3с — принудительный перезапуск", "warn")
+		}
+		timer.Stop()
+	}
 
+	// Если финализация не успела (таймаут), инвалидируем поколение ДО старта
+	// нового: оставшиеся горутины старого процесса уже не смогут записать в
+	// состояние нового.
 	a.tunnelMu.Lock()
-	a.tunnelRunning = false
-	a.tunnelProc = nil
-	a.tunnelStdin = nil
-	ps := a.pingStop
-	a.pingStop = nil
-	ws := a.watchdogStop
-	a.watchdogStop = nil
+	var pc context.CancelFunc
+	var ws chan struct{}
+	if a.tunnelRunning || a.tunnelProc != nil || a.finalizeDone != nil {
+		pc, ws = a.invalidateTunnelLocked()
+	}
 	a.tunnelMu.Unlock()
-	if ps != nil {
-		close(ps) // останавливаем pingLoop старого процесса, иначе он утечёт
-	}
-	if ws != nil {
-		close(ws) // останавливаем старый watchdog — перезапуск может прийти не из него
-	}
+	stopTunnelResources(pc, ws)
 
 	// Перезапускаем с теми же параметрами
 	if err := a.TunnelStart(params.vk, params.srv, params.sec, params.n,
@@ -1756,14 +1938,18 @@ func (a *App) restartTunnel() {
 // и пинг не отображался. 30с — значение старого wgDial.
 const pingProbeTimeout = 30 * time.Second
 
-func (a *App) pingLoop(stop chan struct{}) {
+func (a *App) pingLoop(ctx context.Context, gen uint64) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-stop:
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			// Поколение сменилось — дальше наблюдать нечего.
+			if !a.tunnelGenCurrent(gen) {
+				return
+			}
 			a.tunnelMu.Lock()
 			running := a.tunnelRunning
 			paused := a.tunnelPaused
@@ -1775,12 +1961,16 @@ func (a *App) pingLoop(stop chan struct{}) {
 			}
 
 			start := time.Now()
-			c, err := wgDialFallbackTimeout("tcp", "cp.cloudflare.com:80", pingProbeTimeout)
+			// ctx отменяется при перезапуске/остановке: 30-секундный dial
+			// прерывается сразу и не удерживает горутину старого поколения.
+			c, err := wgDialFallbackContext(ctx, "tcp", "cp.cloudflare.com:80", pingProbeTimeout)
 			if err != nil {
 				continue
 			}
 			c.Close()
-			runtime.EventsEmit(a.ctx, "tunnel:ping", time.Since(start).Milliseconds())
+			if a.ctx != nil && a.tunnelGenCurrent(gen) {
+				runtime.EventsEmit(a.ctx, "tunnel:ping", time.Since(start).Milliseconds())
+			}
 		}
 	}
 }
@@ -1812,6 +2002,7 @@ func (a *App) TunnelStop() {
 	a.tunnelMu.Lock()
 	proc := a.tunnelProc
 	done := a.finalizeDone
+	gen := a.tunnelGen
 	a.tunnelMu.Unlock()
 
 	if proc != nil {
@@ -1835,8 +2026,20 @@ func (a *App) TunnelStop() {
 		}
 	}
 
-	// Останавливаем WireGuard userspace устройство
-	StopWGTunnel()
+	// Финализация не уложилась в таймаут — инвалидируем поколение принудительно,
+	// чтобы её оставшиеся горутины не влияли на следующий запуск.
+	a.tunnelMu.Lock()
+	var pc context.CancelFunc
+	var ws chan struct{}
+	if a.tunnelRunning || a.tunnelProc != nil {
+		pc, ws = a.invalidateTunnelLocked()
+	}
+	a.tunnelMu.Unlock()
+	stopTunnelResources(pc, ws)
+
+	// Останавливаем WireGuard userspace устройство только этого поколения:
+	// если авто-перезапуск успел поднять новое, его netstack не трогаем.
+	stopWGTunnelForGeneration(gen)
 }
 
 func (a *App) TunnelSendCaptcha(token string) {

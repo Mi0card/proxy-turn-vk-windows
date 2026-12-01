@@ -3,6 +3,12 @@
 # Cap 50 active lines; maintain.md moves superseded/expired ones to the Archive section.
 # Format: `D<n> <YYYY-MM-DD> [scope] decision — why. (Supersedes D<m>.)`
 
+- D23 2026-12-01 [tunnel, recovery] tunnel state is owned by a monotonic generation:
+  `App.tunnelGen` under `tunnelMu`, `wgTun.gen` under `wgTun.mu`; check+mutate is always ONE
+  critical section (`withTunnelGen`), `finalizeDone` is passed per generation (a stale finalize
+  closes only its own channel), and netstack install/stop is generation-scoped. A late
+  finalize/stream/ping/watchdog/captcha callback must never touch the next process; a failed
+  netstack build must not leave `active=true`. Lock order `tunnelMu → wgTun.mu` only. (S26, design 004.)
 - D22 2026-10-16 [proxy, user] DNS for tunnelled connections is resolved by our OWN parallel
   resolver over the netstack (proxy.go dnsQueryA/parseDNSAnswers/resolveViaNetstack) + a TTL cache
   (5m / negative 30s), then dials by IP — NOT by the gvisor resolver: its `tryOneName` walks the

@@ -33,9 +33,43 @@ type wgTunnel struct {
 	tnet   *netstack.Net
 	dns    []netip.Addr // DNS-серверы нетстака (для параллельного резолвера)
 	active bool
+	// gen — поколение туннеля, которому принадлежит устройство (0 = нет
+	// сессии). Меняется только под mu, вместе с dev/tnet/active: проверка
+	// поколения и установка устройства — одна критическая секция.
+	gen uint64
 }
 
 var wgTun = &wgTunnel{}
+
+// errWGTunnelStale — StartWGTunnel вызван для поколения, которое уже сменилось
+// (перезапуск/остановка). Это не ошибка для пользователя: конфиг устарел.
+var errWGTunnelStale = errors.New("netstack: устаревшее поколение туннеля")
+
+// closeWGTunnelLocked снимает устройство и сбрасывает активность. Требует
+// wgTun.mu. active сбрасывается сразу: иначе ошибка создания нового
+// устройства оставит ложное «туннель активен» без устройства.
+func closeWGTunnelLocked() {
+	if wgTun.dev != nil {
+		wgTun.dev.Close()
+		wgTun.dev = nil
+	}
+	wgTun.tnet = nil
+	wgTun.dns = nil
+	wgTun.active = false
+}
+
+// SetWGTunnelGeneration делает gen текущим поколением и атомарно сносит
+// netstack предыдущего. Вызывается при старте нового процесса: всё, что было
+// поднято для старого, этому поколению уже не принадлежит.
+func SetWGTunnelGeneration(gen uint64) {
+	wgTun.mu.Lock()
+	defer wgTun.mu.Unlock()
+	if wgTun.gen == gen {
+		return
+	}
+	closeWGTunnelLocked()
+	wgTun.gen = gen
+}
 
 // ── DNS-резолвер поверх netstack ──────────────────────────────────────────────
 //
@@ -357,35 +391,44 @@ func wgDialStrictTimeout(network, addr string, timeout time.Duration) (net.Conn,
 	return nil, fmt.Errorf("туннель не активен")
 }
 
-// wgDialFallbackTimeout — проба с fallback: через туннель, когда netstack
+// wgDialFallbackContext — проба с fallback: через туннель, когда netstack
 // активен, иначе прямое соединение. Используется только индикатором задержки
 // в шапке (pingLoop): без fallback пинг не показывается, пока userspace
 // WireGuard ещё не поднят. Маршрутизацией трафика НЕ пользуется — там строгий
 // wgDialStrictTimeout, чтобы не было утечки в обход туннеля.
-func wgDialFallbackTimeout(network, addr string, timeout time.Duration) (net.Conn, error) {
+// ctx отменяется при перезапуске/остановке туннеля: 30-секундный dial не
+// удерживает горутину старого поколения.
+func wgDialFallbackContext(ctx context.Context, network, addr string, timeout time.Duration) (net.Conn, error) {
+	dctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	wgTun.mu.Lock()
 	tnet := wgTun.tnet
 	active := wgTun.active
 	wgTun.mu.Unlock()
 
 	if active && tnet != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
-		defer cancel()
-		return dialNetstack(ctx, tnet, network, addr)
+		return dialNetstack(dctx, tnet, network, addr)
 	}
-	return net.DialTimeout(network, addr, timeout)
+	var d net.Dialer
+	return d.DialContext(dctx, network, addr)
 }
 
-func StartWGTunnel(conf string, dnsOverride []netip.Addr) error {
+// StartWGTunnel поднимает userspace-устройство WireGuard для поколения gen.
+// Поколение проверяется под тем же mutex, что и установка устройства, поэтому
+// конфиг старого процесса не может заменить netstack нового.
+func StartWGTunnel(conf string, dnsOverride []netip.Addr, gen uint64) error {
 	wgTun.mu.Lock()
 	defer wgTun.mu.Unlock()
 
-	if wgTun.dev != nil {
-		wgTun.dev.Close()
-		wgTun.dev = nil
-		wgTun.tnet = nil
-		wgTun.dns = nil
+	if gen == 0 || wgTun.gen != gen {
+		return errWGTunnelStale
 	}
+
+	// Старое устройство снимаем сразу, до создания нового: до успешного Up()
+	// active остаётся false, поэтому любая ошибка ниже не оставит ложного
+	// «туннель активен».
+	closeWGTunnelLocked()
 	dnsCacheClear()
 
 	parsed, err := parseWGConf(conf)
@@ -424,13 +467,24 @@ func StartWGTunnel(conf string, dnsOverride []netip.Addr) error {
 func StopWGTunnel() {
 	wgTun.mu.Lock()
 	defer wgTun.mu.Unlock()
-	if wgTun.dev != nil {
-		wgTun.dev.Close()
-		wgTun.dev = nil
-		wgTun.tnet = nil
-		wgTun.dns = nil
+	closeWGTunnelLocked()
+	// gen=0: StartWGTunnel, ещё не дошедший до проверки (запуск/остановка
+	// гоняются), не воскресит устройство уже остановленной сессии.
+	wgTun.gen = 0
+	dnsCacheClear()
+}
+
+// stopWGTunnelForGeneration снимает устройство поколения gen (или более
+// старого). Остановка, инициированная старым поколением, не должна убивать
+// netstack, который успел подняться для нового процесса.
+func stopWGTunnelForGeneration(gen uint64) {
+	wgTun.mu.Lock()
+	defer wgTun.mu.Unlock()
+	if wgTun.gen == 0 || wgTun.gen > gen {
+		return
 	}
-	wgTun.active = false
+	closeWGTunnelLocked()
+	wgTun.gen = 0
 	dnsCacheClear()
 }
 
