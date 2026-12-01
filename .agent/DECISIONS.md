@@ -3,6 +3,12 @@
 # Cap 50 active lines; maintain.md moves superseded/expired ones to the Archive section.
 # Format: `D<n> <YYYY-MM-DD> [scope] decision — why. (Supersedes D<m>.)`
 
+- D24 2026-12-01 [recovery, user] an unexpected engine exit while the tunnel was running auto-restarts:
+  `finalizeTunnel` decides via `shouldRestartAfterExit(running, paused, noAutoRestart, shuttingDown)`,
+  then `restartAfterExit` uses the SAME single-flight/budget/backoff as `ensureRestart` and aborts if
+  the generation moved or the user stopped meanwhile. Deliberate exits (STOP, restart kill, app quit)
+  and fatal engine lines (`reFatal`, D5) never restart; the watchdog's crash branch stays as a fallback
+  only. (I22, S26.)
 - D23 2026-12-01 [tunnel, recovery] tunnel state is owned by a monotonic generation:
   `App.tunnelGen` under `tunnelMu`, `wgTun.gen` under `wgTun.mu`; check+mutate is always ONE
   critical section (`withTunnelGen`), `finalizeDone` is passed per generation (a stale finalize

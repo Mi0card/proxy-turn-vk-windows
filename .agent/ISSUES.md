@@ -12,10 +12,16 @@
 # Closed ≤100 (maintain.md deletes the oldest lines; git history keeps everything forever).
 
 ## Open (newest first — scan this section only)
+- (none — backlog empty; next id I23)
+
+## Closed (append-only history; grep it, never load it wholesale)
 - I22 2026-12-01 P2 [recovery] engine crash may not auto-restart in practice: `finalizeTunnel`
   sets `tunnelRunning=false` within ms of pipe EOF, so the watchdog's `proc.ProcessState != nil`
   branch (5 s tick) rarely fires, and nothing else calls `ensureRestart` on process exit — decide
-  whether finalize/OnExit should trigger a restart (ref: D4, design 004).
+  whether finalize/OnExit should trigger a restart (ref: D4, design 004). → closed 2026-12-01 S26:
+  finalize now detects an unexpected exit (`shouldRestartAfterExit`: running, not paused, no STOP/
+  restart/shutdown, no fatal line) and launches `restartAfterExit` with the shared single-flight,
+  budget and backoff; abort if the generation moved or the tunnel was stopped meanwhile (D24).
 
 ## Closed (append-only history; grep it, never load it wholesale)
 - I21 2026-09-10 P3 [tests] no tests for the recovery hotspot (readStream, checkCircuitBreaker, watchdog, restartTunnel, TunnelStart) or proxy relay/system-proxy toggle (SystemProxyEnable/Disable, handleHTTP/handleSocks5/handleConnect) — blocks refactor.md cleanup there (audit S14) → closed 2026-09-10 S15: proxy_test.go gained TestCopyHeader/TestStripHopByHopHeaders/TestRelayBidirectional + sysProxyHandler 502-without-tunnel tests; recovery internals and the registry enable/disable path remain untestable (Wails EventsEmit log.Fatal on nil ctx; real WinINET registry) — recorded in the test file, not silently dropped.

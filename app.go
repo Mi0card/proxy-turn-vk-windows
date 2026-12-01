@@ -30,6 +30,9 @@ import (
 
 const AppVersion = "0.3.4"
 
+// errTunnelAlreadyRunning — TunnelStart вызван, когда туннель уже идёт.
+const errTunnelAlreadyRunning = "already running"
+
 // ── Config ────────────────────────────────────────────────────────────────────
 
 // ConnProfile хранит набор параметров подключения, который можно сохранить,
@@ -134,6 +137,12 @@ type App struct {
 	// pingLoop, watchdog, captcha-callback, запуск netstack) несут своё
 	// поколение и не пишут в состояние, если оно уже сменилось.
 	tunnelGen uint64
+
+	// noAutoRestart — этот экземпляр не надо поднимать заново: завершение
+	// запрошено пользователем/рестартом/выходом из приложения либо движок
+	// сообщил фатальную ошибку (неверный пароль, мёртвый хеш — D5).
+	// Такой выход не считается аварией (см. shouldRestartAfterExit).
+	noAutoRestart bool
 
 	// Watchdog + Circuit Breaker
 	watchdogStop     chan struct{}
@@ -1160,7 +1169,7 @@ func (a *App) TunnelStart(
 	defer a.tunnelMu.Unlock()
 
 	if a.tunnelRunning {
-		return "already running"
+		return errTunnelAlreadyRunning
 	}
 	if _, err := os.Stat(a.clientExe); err != nil {
 		return "wdtt-client.exe не найден"
@@ -1221,6 +1230,7 @@ func (a *App) TunnelStart(
 	// снимается атомарно (под wgTun.mu) до старта чтения его конфига.
 	a.tunnelGen++
 	gen := a.tunnelGen
+	a.noAutoRestart = false
 	SetWGTunnelGeneration(gen)
 
 	a.tunnelProc = cmd
@@ -1420,6 +1430,12 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 
 		label, level := a.classifyLine(line)
 
+		// Фатальная ошибка (неверный пароль / мёртвый хеш): даже если движок
+		// завершится сам, поднимать его заново нельзя — это нарушило бы D5.
+		if reFatal.MatchString(line) {
+			a.withTunnelGen(gen, func() { a.noAutoRestart = true })
+		}
+
 		// Circuit Breaker — проверяем строку на критические ошибки
 		a.checkCircuitBreaker(line, gen)
 
@@ -1613,7 +1629,15 @@ func (a *App) finalizeTunnel(proc *exec.Cmd, startTs time.Time, gen uint64, done
 		a.tunnelMu.Unlock()
 		return
 	}
+	// Аварийный выход движка. Watchdog это не поймает: finalize гасит
+	// tunnelRunning раньше его тика, поэтому решение о новом поколении
+	// принимаем здесь (см. I22).
+	crashed := shouldRestartAfterExit(a.tunnelRunning, a.tunnelPaused, a.noAutoRestart, a.closeAllowed.Load())
+	if crashed {
+		a.restartAttempts++
+	}
 	pc, ws := a.invalidateTunnelLocked()
+	invalidGen := a.tunnelGen
 	totalWorkers := a.totalWorkers
 	a.tunnelMu.Unlock()
 
@@ -1627,11 +1651,19 @@ func (a *App) finalizeTunnel(proc *exec.Cmd, startTs time.Time, gen uint64, done
 	total := time.Since(startTs).Seconds()
 	a.log(fmt.Sprintf("■  wdtt-client завершён  время=%.1fs", total), "warn")
 	a.log("─────────────────────────────────────────────────", "dim")
-	runtime.EventsEmit(a.ctx, "tunnel:status", map[string]interface{}{
-		"running": false, "paused": false,
-	})
-	runtime.EventsEmit(a.ctx, "tunnel:workers", WorkerStats{Active: 0, Total: totalWorkers})
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "tunnel:status", map[string]interface{}{
+			"running": false, "paused": false,
+		})
+		runtime.EventsEmit(a.ctx, "tunnel:workers", WorkerStats{Active: 0, Total: totalWorkers})
+	}
 	trayUpdateStatus(a)
+
+	// Новое поколение поднимаем в фоне: finalize не должен ждать бэкофф —
+	// ожидающие done разблокируются его defer'ом.
+	if crashed {
+		go a.restartAfterExit(crashReason(proc), invalidGen)
+	}
 }
 
 func (a *App) tunnelSend(cmd string) {
@@ -1887,6 +1919,7 @@ func (a *App) restartTunnel(gen uint64) {
 	a.restartAttempts++
 	proc := a.tunnelProc
 	done := a.finalizeDone
+	a.noAutoRestart = true // Kill ниже — намеренный, а не аварийный выход
 	a.tunnelMu.Unlock()
 
 	if params == nil {
@@ -1998,12 +2031,19 @@ func (a *App) TunnelResume() {
 }
 
 func (a *App) TunnelStop() {
-	a.tunnelSend("STOP")
 	a.tunnelMu.Lock()
+	// Флаг ставим ДО STOP: движок может выйти сразу, и финализация не должна
+	// принять это за аварию и поднять новое поколение.
+	a.noAutoRestart = true
 	proc := a.tunnelProc
 	done := a.finalizeDone
 	gen := a.tunnelGen
+	stdin := a.tunnelStdin
 	a.tunnelMu.Unlock()
+
+	if stdin != nil {
+		fmt.Fprintln(stdin, "STOP")
+	}
 
 	if proc != nil {
 		timer := time.NewTimer(3 * time.Second)

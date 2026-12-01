@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+	"os/exec"
 	"time"
 )
 
@@ -103,19 +105,10 @@ func (a *App) resetWakeCountersLocked() {
 // схлопываются в один) и лимит неудачных попыток. При исчерпании лимита без
 // свежей активности — жёсткая остановка с ошибкой.
 func (a *App) ensureRestart(reason string) {
-	a.restartMu.Lock()
-	if a.restarting {
-		a.restartMu.Unlock()
+	if !a.beginRestart() {
 		return
 	}
-	a.restarting = true
-	a.restartMu.Unlock()
-
-	defer func() {
-		a.restartMu.Lock()
-		a.restarting = false
-		a.restartMu.Unlock()
-	}()
+	defer a.endRestart()
 
 	a.tunnelMu.Lock()
 	attempts := a.restartAttempts
@@ -137,4 +130,89 @@ func (a *App) ensureRestart(reason string) {
 
 	a.log("↺ "+reason, "warn")
 	a.restartTunnel(gen)
+}
+
+// beginRestart — single-flight для всех путей перезапуска (wake, netwatch,
+// watchdog, circuit breaker, аварийный выход). false = рестарт уже идёт.
+func (a *App) beginRestart() bool {
+	a.restartMu.Lock()
+	defer a.restartMu.Unlock()
+	if a.restarting {
+		return false
+	}
+	a.restarting = true
+	return true
+}
+
+func (a *App) endRestart() {
+	a.restartMu.Lock()
+	a.restarting = false
+	a.restartMu.Unlock()
+}
+
+// shouldRestartAfterExit решает, надо ли поднимать туннель после завершения
+// процесса: только неожиданный выход работающего (не на паузе) туннеля и только
+// если никто не просил остановку или выход из приложения.
+func shouldRestartAfterExit(running, paused, noAutoRestart, shuttingDown bool) bool {
+	return running && !paused && !noAutoRestart && !shuttingDown
+}
+
+// crashReason описывает аварийное завершение процесса для лога.
+func crashReason(proc *exec.Cmd) string {
+	if proc != nil && proc.ProcessState != nil {
+		return fmt.Sprintf("⚠ Процесс завершился неожиданно (код %d)", proc.ProcessState.ExitCode())
+	}
+	return "⚠ Процесс завершился неожиданно"
+}
+
+// restartAfterExit поднимает новое поколение после аварийного завершения
+// движка (I22). invalidGen — поколение, в которое finalizeTunnel перевёл
+// туннель; если оно сменилось (туннель остановили или запустили вручную) —
+// ничего не делаем. Возвращает true, если удалось запустить новый процесс.
+func (a *App) restartAfterExit(reason string, invalidGen uint64) bool {
+	if !a.beginRestart() {
+		return false
+	}
+	defer a.endRestart()
+
+	a.tunnelMu.Lock()
+	if a.tunnelGen != invalidGen || a.tunnelRunning || a.noAutoRestart {
+		a.tunnelMu.Unlock()
+		return false
+	}
+	attempts := a.restartAttempts
+	lastActiveAt := a.lastActiveAt
+	params := a.lastTunnelParams
+	a.tunnelMu.Unlock()
+
+	if params == nil {
+		return false
+	}
+	now := time.Now().UnixMilli()
+	if shouldHaltRestarts(attempts, maxRestartAttempts, lastActiveAt, now, int64(restartStaleWindow/time.Millisecond)) {
+		a.handleCritical("⚠ Много неудачных перезапусков — туннель остановлен. Проверьте сеть/пароль.")
+		return false
+	}
+
+	delay := a.calcBackoff()
+	a.log(fmt.Sprintf("%s. Перезапуск через %ds (попытка %d)...", reason, delay/1000, attempts), "warn")
+	time.Sleep(time.Duration(delay) * time.Millisecond)
+
+	// Пока спали, туннель могли остановить или запустить вручную.
+	a.tunnelMu.Lock()
+	abort := a.tunnelGen != invalidGen || a.tunnelRunning || a.noAutoRestart
+	a.tunnelMu.Unlock()
+	if abort {
+		return false
+	}
+
+	err := a.TunnelStart(params.vk, params.srv, params.sec, params.n,
+		params.listen, params.captchaMode, params.deviceID, params.obfsMode)
+	if err == "" {
+		return true
+	}
+	if err != errTunnelAlreadyRunning {
+		a.log("✗ Ошибка перезапуска: "+err, "error")
+	}
+	return false
 }

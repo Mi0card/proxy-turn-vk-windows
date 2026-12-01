@@ -3,11 +3,11 @@
 
 Session: 26
 Focus: WinDTT — Wails GUI client for a WireGuard-over-VK-TURN tunnel (proxies, routing, VPS deploy)
-Active: none. S26: all 5 tunnel/UI audit findings fixed (design 004), v0.3.4 — changes are in the
-        working tree, NOT committed yet.
-Next: review/commit the v0.3.4 batch (app.go, proxy.go, wake.go, proxy_test.go, frontend/main.js,
-      tunnel_gen_test.go, wails.json, .agent/*) → CI build. Then smoke-test connect, auto-restart
-      while the system proxy is on, and hide-to-tray log replay.
+Active: none. S26: 5 tunnel/UI audit findings fixed (design 004) + I22 (crash auto-restart, D24),
+        v0.3.4 — changes are in the working tree, NOT committed yet.
+Next: review/commit the v0.3.4 batch (app.go, proxy.go, wake.go, proxy_test.go, wake_test.go,
+      tunnel_gen_test.go, frontend/main.js, wails.json, .agent/*) → CI build. Then smoke-test
+      connect, auto-restart on crash/network change, and hide-to-tray log replay.
 Blocked: none
 
 ## Watch-outs (≤5 — things the next session must know; prune ruthlessly)
@@ -28,7 +28,7 @@ Blocked: none
 ## Recently shipped (≤3 one-liners; anything older lives in the journal)
 - S26: v0.3.4 — generation-guarded tunnel lifecycle (atomic check+mutate, per-gen finalizeDone,
   bounded restart wait); netstack gen + active reset; cancelable ping dial; adaptive minimize
-  polling; hidden-window log batching. Design 004.
+  polling; hidden-window log batching; crash auto-restart (I22/D24). Design 004.
 - S25: engine synced to upstream v1.4.5 (PR #12) + layer patch rebased; macOS universal sidecar; v0.3.3.
 - S24/S23: NXDOMAIN masking fix + parallel DNS resolver, v0.3.2.1 (dd44ff2).
 

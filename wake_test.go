@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -125,5 +126,79 @@ func TestEnsureRestartSingleFlight(t *testing.T) {
 	a.restartMu.Unlock()
 	if !still {
 		t.Fatal("single-flight must not be cleared by a concurrent caller")
+	}
+}
+
+// ── Аварийный выход движка (I22) ─────────────────────────────────────────────
+
+func TestShouldRestartAfterExit(t *testing.T) {
+	cases := []struct {
+		name                                         string
+		running, paused, noAutoRestart, shuttingDown bool
+		want                                         bool
+	}{
+		{"аварийный выход работающего туннеля", true, false, false, false, true},
+		{"пользователь остановил", true, false, true, false, false},
+		{"фатальная ошибка / пауза", true, true, false, false, false},
+		{"выход из приложения", true, false, false, true, false},
+		{"туннель уже не работал", false, false, false, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := shouldRestartAfterExit(c.running, c.paused, c.noAutoRestart, c.shuttingDown); got != c.want {
+				t.Fatalf("shouldRestartAfterExit = %v, ожидалось %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestCrashReason(t *testing.T) {
+	if got := crashReason(nil); !strings.Contains(got, "неожиданно") {
+		t.Fatalf("crashReason(nil) = %q", got)
+	}
+}
+
+// Хвост аварийного рестарта не должен поднимать туннель, если пользователь
+// успел остановить туннель или уже запустил новое поколение.
+func TestRestartAfterExitAbortsWhenStale(t *testing.T) {
+	cases := []struct {
+		name    string
+		gen     uint64
+		running bool
+		stopped bool
+	}{
+		{"пользователь остановил", 5, false, true},
+		{"новое поколение уже запущено", 6, true, false},
+		{"поколение сменилось без запуска", 6, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := &App{lastTunnelParams: &tunnelParams{vk: "vk"}}
+			a.tunnelGen = c.gen
+			a.tunnelRunning = c.running
+			a.noAutoRestart = c.stopped
+
+			if a.restartAfterExit("test", 5) {
+				t.Fatal("restartAfterExit запустил туннель для устаревшего состояния")
+			}
+			a.restartMu.Lock()
+			restarting := a.restarting
+			a.restartMu.Unlock()
+			if restarting {
+				t.Fatal("single-flight не снят после выхода")
+			}
+		})
+	}
+}
+
+func TestRestartAfterExitRespectsSingleFlight(t *testing.T) {
+	a := &App{lastTunnelParams: &tunnelParams{vk: "vk"}}
+	a.tunnelGen = 2
+	a.restartMu.Lock()
+	a.restarting = true
+	a.restartMu.Unlock()
+
+	if a.restartAfterExit("test", 2) {
+		t.Fatal("аварийный рестарт обошёл single-flight")
 	}
 }

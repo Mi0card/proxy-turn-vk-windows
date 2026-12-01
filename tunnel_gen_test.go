@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -218,6 +219,68 @@ func TestRestartTunnelIgnoresStaleGeneration(t *testing.T) {
 	}
 	if !running {
 		t.Fatal("состояние туннеля изменено устаревшим рестартом")
+	}
+}
+
+// Фатальная ошибка в логе запрещает автоподъём после выхода (D5).
+func TestFatalLineDisablesAutoRestart(t *testing.T) {
+	a := &App{tunnelGen: 1, tunnelRunning: true, totalWorkers: 1}
+	line := "[ВОРКЕР #1] Фатальная ошибка: FATAL_AUTH — неверный пароль подключения\n"
+	a.readStream(strings.NewReader(line), time.Now(), 1)
+	if !a.noAutoRestart {
+		t.Fatal("фатальная ошибка не запретила автоперезапуск")
+	}
+}
+
+// ── Аварийный выход движка (I22) ─────────────────────────────────────────────
+
+// Аварийный выход работающего туннеля должен быть замечен и учтён в бюджете
+// рестартов (в старом коде finalize просто гасил состояние — I22).
+func TestFinalizeTunnelRestartsAfterCrash(t *testing.T) {
+	a := &App{}
+	a.tunnelGen = 1
+	a.tunnelRunning = true
+	proc := &exec.Cmd{} // ProcessState нет — crashReason даёт общее сообщение
+	a.tunnelProc = proc
+	done := make(chan struct{})
+	a.finalizeDone = done
+
+	a.finalizeTunnel(proc, time.Now(), 1, done)
+
+	select {
+	case <-done:
+	default:
+		t.Fatal("собственный done не закрыт")
+	}
+	a.tunnelMu.Lock()
+	attempts, gen, running := a.restartAttempts, a.tunnelGen, a.tunnelRunning
+	a.tunnelMu.Unlock()
+	if attempts != 1 {
+		t.Fatalf("restartAttempts = %d, ожидалось 1 (авария учтена)", attempts)
+	}
+	if gen != 2 || running {
+		t.Fatalf("после аварии gen=%d running=%v, ожидалось 2/false", gen, running)
+	}
+}
+
+// Намеренная остановка (STOP/рестарт) аварией не считается.
+func TestFinalizeTunnelDoesNotRestartAfterIntentionalStop(t *testing.T) {
+	a := &App{}
+	a.tunnelGen = 1
+	a.tunnelRunning = true
+	a.noAutoRestart = true
+	proc := &exec.Cmd{}
+	a.tunnelProc = proc
+	done := make(chan struct{})
+	a.finalizeDone = done
+
+	a.finalizeTunnel(proc, time.Now(), 1, done)
+
+	a.tunnelMu.Lock()
+	attempts := a.restartAttempts
+	a.tunnelMu.Unlock()
+	if attempts != 0 {
+		t.Fatalf("restartAttempts = %d после намеренной остановки, ожидалось 0", attempts)
 	}
 }
 
