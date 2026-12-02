@@ -3,11 +3,12 @@
 
 Session: 27
 Focus: WinDTT — Wails GUI client for a WireGuard-over-VK-TURN tunnel (proxies, routing, VPS deploy)
-Active: none. S27: manual Stop now wins over every auto-restart (atomic start gate), TunnelStop
-        returns an error unless finalization is confirmed; v0.3.4 — working tree, NOT committed.
-Next: review/commit the v0.3.4 batch (app.go, proxy.go, wake.go, proxy_test.go, wake_test.go,
-      tunnel_gen_test.go, stop_test.go, frontend/main.js, wails.json, .agent/*) → CI build. Then
-      smoke-test connect, crash auto-restart, and Stop during an auto-restart.
+Active: none. S27: (1) manual Stop wins over every auto-restart (atomic start gate, TunnelStop error
+        contract, D25); (2) app shutdown unified on stopServices()/tunnelStop + Once-guarded
+        shutdown. v0.3.4; both patches committed except the shutdown unification (working tree).
+Next: review/commit the shutdown-unification diff (app.go, system_proxy.go, stop_test.go, .agent/*),
+      then CI build. Smoke-test: Stop on a live tunnel, Stop during an auto-restart, quit while a
+      crash-restart is pending (no orphan wdtt-client.exe).
 Blocked: none
 
 ## Watch-outs (≤5 — things the next session must know; prune ruthlessly)
@@ -28,8 +29,8 @@ Blocked: none
 - Config top-level `fingerprint` = SSH host-key of VPS (deploy MITM guard) — NOT browser fingerprint.
 
 ## Recently shipped (≤3 one-liners; anything older lives in the journal)
-- S27: v0.3.4 (cont) — stop-priority gate: atomic auto-start, per-gen intentionalExitGen, TunnelStop
-  loop kills/waits the current process and returns an error when it cannot confirm (D25, I23).
+- S27: v0.3.4 (cont) — stop-priority gate (atomic auto-start, per-gen intentionalExitGen, TunnelStop
+  error contract) + unified app shutdown via `stopServices()`; `shutdown` Once-guarded (D25, I23).
 - S26: generation-guarded tunnel lifecycle (atomic check+mutate, per-gen finalizeDone, bounded
   restart wait); netstack gen + active reset; ping ctx; adaptive window polling; hidden-log batching;
   crash auto-restart (I22/D24). Design 004.

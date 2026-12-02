@@ -186,6 +186,9 @@ type App struct {
 
 	// Закрытие
 	closeAllowed atomic.Bool
+	// shutdownOnce — Wails OnShutdown может прийти повторно/после quitApp;
+	// повторный вызов не должен закрывать каналы дважды или трогать прокси.
+	shutdownOnce sync.Once
 
 	// Видимость окна (для трея): true = окно показано.
 	windowVisible atomic.Bool
@@ -485,58 +488,65 @@ func (a *App) watchMinimize() {
 	}
 }
 
+// blockAutoRestart ставит жёсткий запрет фонового восстановления и сообщает,
+// был ли активен туннель (для лога). Идемпотентен.
+func (a *App) blockAutoRestart() bool {
+	a.tunnelMu.Lock()
+	defer a.tunnelMu.Unlock()
+	active := a.tunnelRunning || a.tunnelProc != nil
+	a.stopRequested = true
+	return active
+}
+
+// stopServices останавливает сервисы в порядке: системный прокси → туннель →
+// локальный прокси. Возвращает ошибку остановки туннеля (nil — финализация
+// подтверждена). Вызывающий решает, блокировать ли выход (quitApp — нет).
+func (a *App) stopServices() error {
+	// Гейт авторестарта ставим до любых ожиданий: пока снимается системный
+	// прокси, фоновое восстановление не должно успеть поднять новый движок.
+	wasActive := a.blockAutoRestart()
+
+	// 1. Системный прокси — восстановить настройки до выхода.
+	if a.sysProxyOn.Load() {
+		a.SystemProxyDisable()
+	}
+
+	// 2. Туннель. Вызываем ВСЕГДА: даже без активного процесса это фиксирует
+	// запрет восстановления и снимает netstack оставшегося поколения.
+	if wasActive {
+		a.log("Останавливаю туннель...", "warn")
+	}
+	stopErr := a.tunnelStop()
+	if stopErr != nil {
+		a.log("⚠ Не удалось остановить туннель: "+stopErr.Error(), "error")
+	} else if wasActive {
+		a.log("Туннель остановлен.", "warn")
+	}
+
+	// 3. Локальный SOCKS5/HTTP прокси.
+	if a.proxy != nil && a.proxy.Running() {
+		a.log("Останавливаю локальный прокси...", "warn")
+		a.SocksStop()
+		a.log("Локальный прокси остановлен.", "warn")
+	}
+	return stopErr
+}
+
 // quitApp останавливает сервисы и завершает приложение. Вызывается из трея
 // и из диалога закрытия. Guard через closeAllowed — второй вызов игнорируется.
 func (a *App) quitApp() {
 	if !a.closeAllowed.CompareAndSwap(false, true) {
 		return
 	}
+	// Запрет восстановления ставим синхронно, до запуска горутины: с этого
+	// момента ни один фоновый путь не может запустить новый движок.
+	a.blockAutoRestart()
 	go func() {
 		defer func() { recover() }()
-		// Системный прокси снимаем первым — восстановить настройки до выхода.
-		if a.sysProxyOn.Load() {
-			a.SystemProxyDisable()
-		}
-		a.tunnelMu.Lock()
-		tunnelActive := a.tunnelRunning
-		a.tunnelMu.Unlock()
-		if tunnelActive {
-			a.log("Останавливаю туннель...", "warn")
-			a.tunnelSend("STOP")
-			a.tunnelMu.Lock()
-			done := a.finalizeDone
-			a.tunnelMu.Unlock()
-			for i := 0; i < 40; i++ {
-				time.Sleep(100 * time.Millisecond)
-				a.tunnelMu.Lock()
-				running := a.tunnelRunning
-				a.tunnelMu.Unlock()
-				if !running {
-					break
-				}
-			}
-			a.tunnelMu.Lock()
-			proc := a.tunnelProc
-			still := a.tunnelRunning
-			a.tunnelMu.Unlock()
-			if still && proc != nil {
-				proc.Process.Kill()
-			}
-			// Ждём завершения finalizeTunnel (с таймаутом).
-			if done != nil {
-				select {
-				case <-done:
-				case <-time.After(5 * time.Second):
-					a.log("finalizeTunnel timed out", "warn")
-				}
-			}
-			a.log("Туннель остановлен.", "warn")
-		}
-		if a.proxy.Running() {
-			a.log("Останавливаю локальный прокси...", "warn")
-			a.SocksStop()
-			a.log("Локальный прокси остановлен.", "warn")
-		}
+		// stopServices ставит гейт авторестарта, поэтому выходящее приложение не
+		// оставит за собой новый движок. Ошибку уже залогировали — выход не
+		// блокируем (TunnelStop имеет свои таймауты).
+		_ = a.stopServices()
 		if a.ctx != nil {
 			runtime.Quit(a.ctx)
 		}
@@ -561,27 +571,29 @@ func (a *App) trayStatusText() string {
 }
 
 func (a *App) shutdown(ctx context.Context) {
-	if a.minPollStop != nil {
-		close(a.minPollStop)
-		a.minPollStop = nil
-	}
-	if a.wakeStop != nil {
-		close(a.wakeStop)
-		a.wakeStop = nil
-	}
-	if a.netStop != nil {
-		close(a.netStop)
-		a.netStop = nil
-	}
-	if a.proxyEventStop != nil {
-		close(a.proxyEventStop)
-		a.proxyEventStop = nil
-	}
-	trayRemove(a)
-	a.SystemProxyDisable() // снять перенаправление и восстановить настройки
-	a.TunnelStop()
-	StopWGTunnel()
-	a.SocksStop()
+	a.shutdownOnce.Do(func() {
+		if a.minPollStop != nil {
+			close(a.minPollStop)
+			a.minPollStop = nil
+		}
+		if a.wakeStop != nil {
+			close(a.wakeStop)
+			a.wakeStop = nil
+		}
+		if a.netStop != nil {
+			close(a.netStop)
+			a.netStop = nil
+		}
+		if a.proxyEventStop != nil {
+			close(a.proxyEventStop)
+			a.proxyEventStop = nil
+		}
+		trayRemove(a)
+		a.SystemProxyDisable() // снять перенаправление и восстановить настройки
+		a.TunnelStop()
+		StopWGTunnel()
+		a.SocksStop()
+	})
 }
 
 // ── Config API ────────────────────────────────────────────────────────────────
@@ -2245,7 +2257,9 @@ func (a *App) ProxyStart(host, socks5Port, httpPort, user, pwd string, useAuth b
 
 func (a *App) SocksStop() {
 	a.proxy.Stop()
-	runtime.EventsEmit(a.ctx, "socks:status", false)
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "socks:status", false)
+	}
 	trayUpdateStatus(a)
 }
 

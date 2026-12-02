@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -317,7 +318,161 @@ func TestStopDuringRestartWaitStartsNothing(t *testing.T) {
 	}
 }
 
-// Неподтверждённая остановка не должна выглядеть успешной.
+// ── Унифицированный выход приложения (stopServices) ──────────────────────────
+
+// quitApp обязан останавливать туннель через общий механизм: процесс дождан,
+// гейт авторестарта стоит, локальный прокси остановлен.
+func TestQuitPathStopsTunnelViaGate(t *testing.T) {
+	a := testClientApp(t)
+	shortStopWaits(t)
+	a.proxy = NewProxyServer(nil, nil)
+	if err := a.proxy.Start("127.0.0.1", "0", "", false, "", ""); err != nil {
+		t.Fatalf("старт локального прокси: %v", err)
+	}
+	t.Cleanup(func() { a.proxy.Stop() })
+
+	a.tunnelMu.Lock()
+	a.tunnelGen = 4
+	a.tunnelMu.Unlock()
+	msg, started := a.startTunnelIfAllowed(4, "vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "")
+	if !started || msg != "" {
+		t.Fatalf("автостарт: started=%v msg=%q", started, msg)
+	}
+	a.tunnelMu.Lock()
+	proc := a.tunnelProc
+	a.tunnelMu.Unlock()
+	if proc == nil {
+		t.Fatal("процесс не запущен")
+	}
+
+	svcDone := make(chan error, 1)
+	go func() { svcDone <- a.stopServices() }()
+	var svcErr error
+	select {
+	case svcErr = <-svcDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("deadlock: stopServices")
+	}
+	if svcErr != nil {
+		t.Fatalf("stopServices: %v", svcErr)
+	}
+
+	a.tunnelMu.Lock()
+	running, cur, gate := a.tunnelRunning, a.tunnelProc, a.stopRequested
+	a.tunnelMu.Unlock()
+	if running || cur != nil {
+		t.Fatal("туннель не остановлен")
+	}
+	if !gate {
+		t.Fatal("stopRequested не удержан после выхода")
+	}
+	if proc.ProcessState == nil {
+		t.Fatal("cmd.Wait() не завершён — процесс не дождан")
+	}
+	if a.proxy.Running() {
+		t.Fatal("локальный прокси не остановлен")
+	}
+
+	// Повторный вызов безопасен: прокси уже стоит, туннель уже снят.
+	if err := a.stopServices(); err != nil {
+		t.Fatalf("повторный stopServices: %v", err)
+	}
+}
+
+// Авария → ожидающий авторестарт в бэкоффе → выход приложения: после старта
+// shutdown ни один фоновый путь не должен поднять новый движок.
+func TestQuitPathBlocksPendingCrashRestart(t *testing.T) {
+	a := testClientApp(t)
+	shortStopWaits(t)
+	a.tunnelMu.Lock()
+	a.tunnelGen = 1
+	a.lastTunnelParams = &tunnelParams{vk: "vk", srv: "srv", sec: "sec", n: "1", listen: "127.0.0.1:0"}
+	a.tunnelMu.Unlock()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	oldPause := crashRestartPause
+	crashRestartPause = func(time.Duration) {
+		close(entered)
+		<-release
+	}
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		crashRestartPause = oldPause
+	})
+
+	result := make(chan bool, 1)
+	go func() { result <- a.restartAfterExit("тест", 1) }()
+	waitChan(t, entered, "restartAfterExit в паузе бэкоффа")
+
+	svcDone := make(chan error, 1)
+	go func() { svcDone <- a.stopServices() }()
+	var svcErr error
+	select {
+	case svcErr = <-svcDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("deadlock: stopServices")
+	}
+	if svcErr != nil {
+		t.Fatalf("stopServices: %v", svcErr)
+	}
+
+	// Даже до отпускания паузы фоновый старт запрещён.
+	if _, started := a.startTunnelIfAllowed(1, "vk", "srv", "sec", "1", "127.0.0.1:0", "", "", ""); started {
+		t.Fatal("после начала shutdown автостарт разрешён")
+	}
+
+	close(release)
+	select {
+	case started := <-result:
+		if started {
+			t.Fatal("автостарт состоялся после начала shutdown")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("deadlock: restartAfterExit")
+	}
+
+	a.tunnelMu.Lock()
+	running, proc, gate := a.tunnelRunning, a.tunnelProc, a.stopRequested
+	a.tunnelMu.Unlock()
+	if running || proc != nil {
+		t.Fatal("после shutdown остался процесс/живое состояние")
+	}
+	if !gate {
+		t.Fatal("гейт авторестарта снят")
+	}
+}
+
+// Повторные остановки не должны паниковать (double-close) или менять состояние.
+func TestStopServicesIsIdempotent(t *testing.T) {
+	a := &App{}
+	for i := 0; i < 2; i++ {
+		if err := a.stopServices(); err != nil {
+			t.Fatalf("stopServices #%d: %v", i+1, err)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if msg := a.TunnelStop(); msg != "" {
+			t.Fatalf("TunnelStop #%d: %s", i+1, msg)
+		}
+	}
+}
+
+// Wails OnShutdown может прийти повторно: второй вызов — no-op, без double-close.
+func TestShutdownIsIdempotent(t *testing.T) {
+	a := &App{proxy: NewProxyServer(nil, nil)}
+	a.shutdown(context.Background())
+	a.shutdown(context.Background())
+
+	if a.proxy.Running() {
+		t.Fatal("локальный прокси остался запущен после shutdown")
+	}
+}
+
 func TestStopReportsUnconfirmedShutdown(t *testing.T) {
 	a := testClientApp(t)
 	shortStopWaits(t)

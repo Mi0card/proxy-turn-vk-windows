@@ -197,5 +197,7 @@ func (a *App) SystemProxyDisable() {
 	if wasOn {
 		a.socksLog("Системный прокси выключен, настройки восстановлены.", "warn")
 	}
-	runtime.EventsEmit(a.ctx, "sysproxy:status", false)
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "sysproxy:status", false)
+	}
 }
