@@ -133,9 +133,9 @@ func TestEnsureRestartSingleFlight(t *testing.T) {
 
 func TestShouldRestartAfterExit(t *testing.T) {
 	cases := []struct {
-		name                                         string
-		running, paused, noAutoRestart, shuttingDown bool
-		want                                         bool
+		name                                       string
+		running, paused, intentional, shuttingDown bool
+		want                                       bool
 	}{
 		{"аварийный выход работающего туннеля", true, false, false, false, true},
 		{"пользователь остановил", true, false, true, false, false},
@@ -145,7 +145,7 @@ func TestShouldRestartAfterExit(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := shouldRestartAfterExit(c.running, c.paused, c.noAutoRestart, c.shuttingDown); got != c.want {
+			if got := shouldRestartAfterExit(c.running, c.paused, c.intentional, c.shuttingDown); got != c.want {
 				t.Fatalf("shouldRestartAfterExit = %v, ожидалось %v", got, c.want)
 			}
 		})
@@ -176,7 +176,7 @@ func TestRestartAfterExitAbortsWhenStale(t *testing.T) {
 			a := &App{lastTunnelParams: &tunnelParams{vk: "vk"}}
 			a.tunnelGen = c.gen
 			a.tunnelRunning = c.running
-			a.noAutoRestart = c.stopped
+			a.stopRequested = c.stopped
 
 			if a.restartAfterExit("test", 5) {
 				t.Fatal("restartAfterExit запустил туннель для устаревшего состояния")

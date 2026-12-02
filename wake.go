@@ -132,6 +132,9 @@ func (a *App) ensureRestart(reason string) {
 	a.restartTunnel(gen)
 }
 
+// crashRestartPause — пауза перед аварийным автостартом (var для тестов).
+var crashRestartPause = time.Sleep
+
 // beginRestart — single-flight для всех путей перезапуска (wake, netwatch,
 // watchdog, circuit breaker, аварийный выход). false = рестарт уже идёт.
 func (a *App) beginRestart() bool {
@@ -152,9 +155,9 @@ func (a *App) endRestart() {
 
 // shouldRestartAfterExit решает, надо ли поднимать туннель после завершения
 // процесса: только неожиданный выход работающего (не на паузе) туннеля и только
-// если никто не просил остановку или выход из приложения.
-func shouldRestartAfterExit(running, paused, noAutoRestart, shuttingDown bool) bool {
-	return running && !paused && !noAutoRestart && !shuttingDown
+// если выход не был намеренным и никто не просил остановку/выход.
+func shouldRestartAfterExit(running, paused, intentional, shuttingDown bool) bool {
+	return running && !paused && !intentional && !shuttingDown
 }
 
 // crashReason описывает аварийное завершение процесса для лога.
@@ -176,7 +179,7 @@ func (a *App) restartAfterExit(reason string, invalidGen uint64) bool {
 	defer a.endRestart()
 
 	a.tunnelMu.Lock()
-	if a.tunnelGen != invalidGen || a.tunnelRunning || a.noAutoRestart {
+	if a.tunnelGen != invalidGen || a.tunnelRunning || a.stopRequested {
 		a.tunnelMu.Unlock()
 		return false
 	}
@@ -196,23 +199,20 @@ func (a *App) restartAfterExit(reason string, invalidGen uint64) bool {
 
 	delay := a.calcBackoff()
 	a.log(fmt.Sprintf("%s. Перезапуск через %ds (попытка %d)...", reason, delay/1000, attempts), "warn")
-	time.Sleep(time.Duration(delay) * time.Millisecond)
+	crashRestartPause(time.Duration(delay) * time.Millisecond)
 
-	// Пока спали, туннель могли остановить или запустить вручную.
-	a.tunnelMu.Lock()
-	abort := a.tunnelGen != invalidGen || a.tunnelRunning || a.noAutoRestart
-	a.tunnelMu.Unlock()
-	if abort {
+	// Проверка гейта и запуск — одна секция tunnelMu (startTunnelIfAllowed):
+	// Stop, нажатый во время паузы, отменяет восстановление атомарно.
+	msg, started := a.startTunnelIfAllowed(invalidGen, params.vk, params.srv, params.sec,
+		params.n, params.listen, params.captchaMode, params.deviceID, params.obfsMode)
+	if !started {
 		return false
 	}
-
-	err := a.TunnelStart(params.vk, params.srv, params.sec, params.n,
-		params.listen, params.captchaMode, params.deviceID, params.obfsMode)
-	if err == "" {
+	if msg == "" {
 		return true
 	}
-	if err != errTunnelAlreadyRunning {
-		a.log("✗ Ошибка перезапуска: "+err, "error")
+	if msg != errTunnelAlreadyRunning {
+		a.log("✗ Ошибка перезапуска: "+msg, "error")
 	}
 	return false
 }

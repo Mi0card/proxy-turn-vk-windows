@@ -3,8 +3,15 @@
 # Cap 50 active lines; maintain.md moves superseded/expired ones to the Archive section.
 # Format: `D<n> <YYYY-MM-DD> [scope] decision — why. (Supersedes D<m>.)`
 
+- D25 2026-12-02 [tunnel, recovery] manual Stop has absolute priority over every auto-restart:
+  `TunnelStop` sets `stopRequested` (hard gate) before touching the process; auto-starts go only
+  through `startTunnelIfAllowed` (gen + gate + spawn in ONE `tunnelMu` section); `intentionalExitGen`
+  marks the killed generation only. A failed manual start RESTORES the previous gate (it must not
+  silently unblock recovery); only a successful manual start clears it. `TunnelStop` returns an
+  error and leaves state untouched unless the finalize channel closed (⇒ `cmd.Wait` ran), looping
+  over ≤3 sessions to also stop an auto-start that won the race. (S27, I23.)
 - D24 2026-12-01 [recovery, user] an unexpected engine exit while the tunnel was running auto-restarts:
-  `finalizeTunnel` decides via `shouldRestartAfterExit(running, paused, noAutoRestart, shuttingDown)`,
+  `finalizeTunnel` decides via `shouldRestartAfterExit(running, paused, intentional, shuttingDown)`,
   then `restartAfterExit` uses the SAME single-flight/budget/backoff as `ensureRestart` and aborts if
   the generation moved or the user stopped meanwhile. Deliberate exits (STOP, restart kill, app quit)
   and fatal engine lines (`reFatal`, D5) never restart; the watchdog's crash branch stays as a fallback

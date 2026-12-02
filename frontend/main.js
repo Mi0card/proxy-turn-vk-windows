@@ -787,9 +787,14 @@ async function stop() {
   const btn = document.getElementById('btn-stop');
   setBusy(btn, true, '…  Остановка');
   try {
-    await window.go.main.App.TunnelStop();
+    const err = await window.go.main.App.TunnelStop();
     document.getElementById('captcha-panel').style.display = 'none';
-    log('Туннель остановлен.', 'warn');
+    if (err) {
+      log('Не удалось остановить туннель: ' + err, 'error');
+      showToast('Не удалось остановить туннель: ' + err);
+    } else {
+      log('Туннель остановлен.', 'warn');
+    }
   } catch (e) {
     log('Ошибка остановки: ' + e, 'error');
     showToast('Не удалось остановить туннель: ' + e);

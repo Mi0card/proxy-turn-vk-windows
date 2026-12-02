@@ -138,11 +138,16 @@ type App struct {
 	// поколение и не пишут в состояние, если оно уже сменилось.
 	tunnelGen uint64
 
-	// noAutoRestart — этот экземпляр не надо поднимать заново: завершение
-	// запрошено пользователем/рестартом/выходом из приложения либо движок
-	// сообщил фатальную ошибку (неверный пароль, мёртвый хеш — D5).
-	// Такой выход не считается аварией (см. shouldRestartAfterExit).
-	noAutoRestart bool
+	// stopRequested — жёсткий запрет авторестарта. Ставится ручной остановкой
+	// (TunnelStop) и фатальной ошибкой движка (D5); снимается ТОЛЬКО ручным
+	// TunnelStart. Фоновые пути (restartTunnel/restartAfterExit) его не снимают
+	// и обойти не могут: проверка и запуск идут под одним tunnelMu.
+	stopRequested bool
+
+	// intentionalExitGen — поколение, которое restartTunnel убивает намеренно.
+	// Привязано к номеру поколения, поэтому поздняя финализация старого
+	// процесса не может «позаимствовать» признак у нового.
+	intentionalExitGen uint64
 
 	// Watchdog + Circuit Breaker
 	watchdogStop     chan struct{}
@@ -1168,6 +1173,23 @@ func (a *App) TunnelStart(
 	a.tunnelMu.Lock()
 	defer a.tunnelMu.Unlock()
 
+	// Ручной старт — единственный путь, снимающий запрет авторестарта. Если
+	// попытка не удалась, гейт возвращается к прежнему значению: неудачный
+	// клик не должен молча открывать дорогу фоновому восстановлению.
+	prev := a.stopRequested
+	a.stopRequested = false
+	msg := a.startTunnelLocked(vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode)
+	if msg != "" {
+		a.stopRequested = prev
+	}
+	return msg
+}
+
+// startTunnelLocked — тело запуска. Требует взятого tunnelMu: проверки и
+// спавн процесса выполняются в одной критической секции (см. startTunnelIfAllowed).
+func (a *App) startTunnelLocked(
+	vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode string,
+) string {
 	if a.tunnelRunning {
 		return errTunnelAlreadyRunning
 	}
@@ -1230,7 +1252,6 @@ func (a *App) TunnelStart(
 	// снимается атомарно (под wgTun.mu) до старта чтения его конфига.
 	a.tunnelGen++
 	gen := a.tunnelGen
-	a.noAutoRestart = false
 	SetWGTunnelGeneration(gen)
 
 	a.tunnelProc = cmd
@@ -1267,9 +1288,11 @@ func (a *App) TunnelStart(
 	a.log("$ "+a.clientExe+" "+strings.Join(safeArgs, " "), "dim")
 	a.log(fmt.Sprintf("   PID %d", cmd.Process.Pid), "dim")
 
-	runtime.EventsEmit(a.ctx, "tunnel:status", map[string]interface{}{
-		"running": true, "paused": false,
-	})
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "tunnel:status", map[string]interface{}{
+			"running": true, "paused": false,
+		})
+	}
 
 	// Читаем оба потока; финализируем только после того, как оба пайпа дочитаны
 	// до EOF (требование os/exec — нельзя звать Wait() во время чтения пайпов).
@@ -1286,6 +1309,21 @@ func (a *App) TunnelStart(
 	}()
 
 	return ""
+}
+
+// startTunnelIfAllowed — запуск для фонового восстановления. Под одним tunnelMu
+// проверяет, что поколение не сменилось, туннель не идёт и авторестарт не
+// запрещён, и только тогда стартует. started=false — гейт или поколение не
+// пустили; started=true с непустым msg — попытка была, но спавн не удался.
+func (a *App) startTunnelIfAllowed(gen uint64,
+	vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode string,
+) (string, bool) {
+	a.tunnelMu.Lock()
+	defer a.tunnelMu.Unlock()
+	if a.tunnelGen != gen || a.tunnelRunning || a.stopRequested {
+		return "", false
+	}
+	return a.startTunnelLocked(vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode), true
 }
 
 func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
@@ -1433,7 +1471,7 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 		// Фатальная ошибка (неверный пароль / мёртвый хеш): даже если движок
 		// завершится сам, поднимать его заново нельзя — это нарушило бы D5.
 		if reFatal.MatchString(line) {
-			a.withTunnelGen(gen, func() { a.noAutoRestart = true })
+			a.withTunnelGen(gen, func() { a.stopRequested = true })
 		}
 
 		// Circuit Breaker — проверяем строку на критические ошибки
@@ -1632,7 +1670,10 @@ func (a *App) finalizeTunnel(proc *exec.Cmd, startTs time.Time, gen uint64, done
 	// Аварийный выход движка. Watchdog это не поймает: finalize гасит
 	// tunnelRunning раньше его тика, поэтому решение о новом поколении
 	// принимаем здесь (см. I22).
-	crashed := shouldRestartAfterExit(a.tunnelRunning, a.tunnelPaused, a.noAutoRestart, a.closeAllowed.Load())
+	// Намеренный выход — только для ЭТОГО поколения (intentionalExitGen):
+	// поздняя финализация старого процесса не влияет на классификацию нового.
+	intentional := a.intentionalExitGen == gen || a.stopRequested
+	crashed := shouldRestartAfterExit(a.tunnelRunning, a.tunnelPaused, intentional, a.closeAllowed.Load())
 	if crashed {
 		a.restartAttempts++
 	}
@@ -1903,15 +1944,19 @@ func (a *App) calcBackoff() int64 {
 
 // restartFinalizeWait — сколько ждём финализацию старого процесса после Kill.
 // Обычно пайпы доходят до EOF за доли секунды; таймаут — страховка от зависшего
-// чтения, после него поколение инвалидируется принудительно.
-const restartFinalizeWait = 3 * time.Second
+// чтения, после него поколение инвалидируется принудительно (var для тестов).
+var restartFinalizeWait = 3 * time.Second
+
+// restartWaitHook — тестовая точка «restartTunnel ушёл в ожидание финализации».
+// В проде nil.
+var restartWaitHook func()
 
 // restartTunnel перезапускает туннель с теми же параметрами. gen — поколение,
 // за которое ручался вызывающий: если оно уже сменилось (кто-то успел
 // остановить/перезапустить туннель), рестарт отменяется.
 func (a *App) restartTunnel(gen uint64) {
 	a.tunnelMu.Lock()
-	if a.tunnelGen != gen || !a.tunnelRunning || a.tunnelPaused {
+	if a.tunnelGen != gen || !a.tunnelRunning || a.tunnelPaused || a.stopRequested {
 		a.tunnelMu.Unlock()
 		return
 	}
@@ -1919,7 +1964,9 @@ func (a *App) restartTunnel(gen uint64) {
 	a.restartAttempts++
 	proc := a.tunnelProc
 	done := a.finalizeDone
-	a.noAutoRestart = true // Kill ниже — намеренный, а не аварийный выход
+	// Намеренный выход именно этого поколения: finalize не должен считать его
+	// аварией. Флаг привязан к gen, поэтому нового процесса не касается.
+	a.intentionalExitGen = gen
 	a.tunnelMu.Unlock()
 
 	if params == nil {
@@ -1932,6 +1979,9 @@ func (a *App) restartTunnel(gen uint64) {
 	}
 
 	// Ждём финализацию старого поколения, а не фиксированную паузу.
+	if restartWaitHook != nil {
+		restartWaitHook()
+	}
 	if done != nil {
 		timer := time.NewTimer(restartFinalizeWait)
 		select {
@@ -1951,13 +2001,16 @@ func (a *App) restartTunnel(gen uint64) {
 	if a.tunnelRunning || a.tunnelProc != nil || a.finalizeDone != nil {
 		pc, ws = a.invalidateTunnelLocked()
 	}
+	startGen := a.tunnelGen
 	a.tunnelMu.Unlock()
 	stopTunnelResources(pc, ws)
 
-	// Перезапускаем с теми же параметрами
-	if err := a.TunnelStart(params.vk, params.srv, params.sec, params.n,
-		params.listen, params.captchaMode, params.deviceID, params.obfsMode); err != "" {
-		a.log("✗ Ошибка перезапуска: "+err, "error")
+	// Старт — только атомарно через гейт: если пользователь нажал Stop, пока
+	// мы ждали финализацию, stopRequested уже стоит и запуска не будет.
+	msg, started := a.startTunnelIfAllowed(startGen, params.vk, params.srv, params.sec,
+		params.n, params.listen, params.captchaMode, params.deviceID, params.obfsMode)
+	if started && msg != "" {
+		a.log("✗ Ошибка перезапуска: "+msg, "error")
 	}
 }
 
@@ -2030,56 +2083,120 @@ func (a *App) TunnelResume() {
 	trayUpdateStatus(a)
 }
 
-func (a *App) TunnelStop() {
-	a.tunnelMu.Lock()
-	// Флаг ставим ДО STOP: движок может выйти сразу, и финализация не должна
-	// принять это за аварию и поднять новое поколение.
-	a.noAutoRestart = true
-	proc := a.tunnelProc
-	done := a.finalizeDone
-	gen := a.tunnelGen
-	stdin := a.tunnelStdin
-	a.tunnelMu.Unlock()
+// Паузы ожидания в TunnelStop (var для тестов).
+var (
+	// tunnelStopKillWait — сколько ждём штатного завершения после STOP.
+	tunnelStopKillWait = 3 * time.Second
+	// tunnelStopFinalizeWait — сколько ждём после Kill, прежде чем признать,
+	// что завершение не подтверждено.
+	tunnelStopFinalizeWait = 2 * time.Second
+)
 
-	if stdin != nil {
-		fmt.Fprintln(stdin, "STOP")
+// tunnelStopMaxRounds — сколько сессий готовы остановить: текущая + автостарт,
+// успевший проскочить до установки гейта.
+const tunnelStopMaxRounds = 3
+
+// waitClosed ждёт закрытия done не дольше d; nil-канал считается закрытым.
+func waitClosed(done <-chan struct{}, d time.Duration) bool {
+	if done == nil {
+		return true
 	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
 
-	if proc != nil {
-		timer := time.NewTimer(3 * time.Second)
-		defer timer.Stop()
-		<-timer.C
+// doneClosed — неблокирующая проверка; nil-канал = финализации нет.
+func doneClosed(done <-chan struct{}) bool {
+	if done == nil {
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
+// TunnelStop останавливает туннель по просьбе пользователя и возвращает текст
+// ошибки ("" = остановлен). После успеха не остаётся живого процесса движка, а
+// фоновое восстановление заблокировано гейтом stopRequested до следующего
+// ручного запуска.
+func (a *App) TunnelStop() string {
+	if err := a.tunnelStop(); err != nil {
+		a.log("⚠ Не удалось остановить туннель: "+err.Error(), "error")
+		return err.Error()
+	}
+	return ""
+}
+
+// tunnelStop останавливает текущую сессию и любой автостарт, успевший проскочить
+// до установки гейта. Критерий успеха — закрытый канал финализации: он
+// закрывается только после cmd.Wait(), т.е. процесс гарантированно дождан.
+// Если подтвердить не удалось, состояние НЕ сбрасывается, а возвращается ошибка.
+func (a *App) tunnelStop() error {
+	for round := 0; round < tunnelStopMaxRounds; round++ {
 		a.tunnelMu.Lock()
-		stillRunning := a.tunnelRunning
+		// Между раундами пользователь мог запустить туннель вручную — это
+		// единственный путь, снимающий гейт; тогда не мешаем.
+		if round > 0 && !a.stopRequested {
+			a.tunnelMu.Unlock()
+			return nil
+		}
+		// Гейт ставится ДО любых действий: автостарт проверяет его под этим же
+		// локом и не сможет обойти остановку.
+		a.stopRequested = true
+		proc := a.tunnelProc
+		done := a.finalizeDone
+		gen := a.tunnelGen
+		stdin := a.tunnelStdin
 		a.tunnelMu.Unlock()
-		if stillRunning {
-			proc.Process.Kill()
+
+		if proc == nil {
+			stopWGTunnelForGeneration(gen)
+			return nil
 		}
-	}
 
-	// Ждём завершения finalizeTunnel (с таймаутом).
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			a.log("finalizeTunnel timed out", "warn")
+		if stdin != nil {
+			fmt.Fprintln(stdin, "STOP")
 		}
-	}
+		if !waitClosed(done, tunnelStopKillWait) {
+			if proc.Process != nil {
+				proc.Process.Kill()
+			}
+			waitClosed(done, tunnelStopFinalizeWait)
+		}
 
-	// Финализация не уложилась в таймаут — инвалидируем поколение принудительно,
-	// чтобы её оставшиеся горутины не влияли на следующий запуск.
-	a.tunnelMu.Lock()
-	var pc context.CancelFunc
-	var ws chan struct{}
-	if a.tunnelRunning || a.tunnelProc != nil {
-		pc, ws = a.invalidateTunnelLocked()
-	}
-	a.tunnelMu.Unlock()
-	stopTunnelResources(pc, ws)
+		if !doneClosed(done) {
+			if round == tunnelStopMaxRounds-1 {
+				pid := 0
+				if proc.Process != nil {
+					pid = proc.Process.Pid
+				}
+				return fmt.Errorf("движок не завершился (PID %d)", pid)
+			}
+			continue
+		}
 
-	// Останавливаем WireGuard userspace устройство только этого поколения:
-	// если авто-перезапуск успел поднять новое, его netstack не трогаем.
-	stopWGTunnelForGeneration(gen)
+		a.tunnelMu.Lock()
+		next := a.tunnelProc
+		gate := a.stopRequested
+		a.tunnelMu.Unlock()
+
+		stopWGTunnelForGeneration(gen)
+
+		if next == nil || !gate {
+			return nil
+		}
+		// next — автостарт, успевший проскочить до установки гейта: ещё раунд.
+	}
+	return nil
 }
 
 func (a *App) TunnelSendCaptcha(token string) {

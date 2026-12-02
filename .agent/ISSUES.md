@@ -12,9 +12,15 @@
 # Closed ≤100 (maintain.md deletes the oldest lines; git history keeps everything forever).
 
 ## Open (newest first — scan this section only)
-- (none — backlog empty; next id I23)
+- (none — backlog empty; next id I24)
 
 ## Closed (append-only history; grep it, never load it wholesale)
+- I23 2026-12-02 P2 [recovery] manual Stop could be defeated: `restartAfterExit` checked the gate
+  under `tunnelMu`, released it, then called `TunnelStart` (which cleared the gate); `TunnelStop`
+  captured the old proc and killed it after a restart already spawned a new one → orphan process
+  (user review of S26). → closed 2026-12-02 S27: `startTunnelIfAllowed` fuses gen+gate+spawn under
+  one lock; `TunnelStop` sets the gate first, loops over ≤3 sessions, kills/waits the CURRENT
+  process and returns an error when finalization can't be confirmed (D25; stop_test.go).
 - I22 2026-12-01 P2 [recovery] engine crash may not auto-restart in practice: `finalizeTunnel`
   sets `tunnelRunning=false` within ms of pipe EOF, so the watchdog's `proc.ProcessState != nil`
   branch (5 s tick) rarely fires, and nothing else calls `ensureRestart` on process exit — decide

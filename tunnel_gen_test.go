@@ -227,7 +227,7 @@ func TestFatalLineDisablesAutoRestart(t *testing.T) {
 	a := &App{tunnelGen: 1, tunnelRunning: true, totalWorkers: 1}
 	line := "[ВОРКЕР #1] Фатальная ошибка: FATAL_AUTH — неверный пароль подключения\n"
 	a.readStream(strings.NewReader(line), time.Now(), 1)
-	if !a.noAutoRestart {
+	if !a.stopRequested {
 		t.Fatal("фатальная ошибка не запретила автоперезапуск")
 	}
 }
@@ -264,11 +264,11 @@ func TestFinalizeTunnelRestartsAfterCrash(t *testing.T) {
 }
 
 // Намеренная остановка (STOP/рестарт) аварией не считается.
-func TestFinalizeTunnelDoesNotRestartAfterIntentionalStop(t *testing.T) {
+func TestFinalizeTunnelDoesNotRestartAfterIntentionalExit(t *testing.T) {
 	a := &App{}
 	a.tunnelGen = 1
 	a.tunnelRunning = true
-	a.noAutoRestart = true
+	a.intentionalExitGen = 1
 	proc := &exec.Cmd{}
 	a.tunnelProc = proc
 	done := make(chan struct{})
@@ -281,6 +281,32 @@ func TestFinalizeTunnelDoesNotRestartAfterIntentionalStop(t *testing.T) {
 	a.tunnelMu.Unlock()
 	if attempts != 0 {
 		t.Fatalf("restartAttempts = %d после намеренной остановки, ожидалось 0", attempts)
+	}
+}
+
+// intentionalExitGen привязан к поколению: поздняя финализация старого процесса
+// не должна превращать аварию нового в «намеренный выход».
+func TestFinalizeTunnelIntentionalExitIsPerGeneration(t *testing.T) {
+	run := func(intentionalGen uint64) int {
+		a := &App{}
+		a.tunnelGen = 2
+		a.tunnelRunning = true
+		a.intentionalExitGen = intentionalGen
+		proc := &exec.Cmd{}
+		a.tunnelProc = proc
+		done := make(chan struct{})
+		a.finalizeDone = done
+		a.finalizeTunnel(proc, time.Now(), 2, done)
+		a.tunnelMu.Lock()
+		defer a.tunnelMu.Unlock()
+		return a.restartAttempts
+	}
+
+	if got := run(1); got != 1 {
+		t.Fatalf("авария нового поколения при intentionalExitGen=1: restartAttempts=%d, ожидалось 1", got)
+	}
+	if got := run(2); got != 0 {
+		t.Fatalf("намеренный выход поколения 2: restartAttempts=%d, ожидалось 0", got)
 	}
 }
 
