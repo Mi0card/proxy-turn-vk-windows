@@ -504,15 +504,26 @@ func (a *App) blockAutoRestart() bool {
 func (a *App) stopServices() error {
 	// Гейт авторестарта ставим до любых ожиданий: пока снимается системный
 	// прокси, фоновое восстановление не должно успеть поднять новый движок.
-	wasActive := a.blockAutoRestart()
+	a.blockAutoRestart()
 
 	// 1. Системный прокси — восстановить настройки до выхода.
 	if a.sysProxyOn.Load() {
 		a.SystemProxyDisable()
 	}
+	// 2. Туннель + локальный прокси — общий хвост с lifecycle-остановкой.
+	return a.stopTunnelAndProxy()
+}
 
-	// 2. Туннель. Вызываем ВСЕГДА: даже без активного процесса это фиксирует
-	// запрет восстановления и снимает netstack оставшегося поколения.
+// stopTunnelAndProxy — общий хвост пользовательской и lifecycle-остановки:
+// туннель и локальный SOCKS5/HTTP прокси. Туннель останавливаем ВСЕГДА, даже
+// без активного процесса: это фиксирует запрет авторестарта и снимает netstack
+// оставшегося поколения. Возвращает ошибку подтверждения остановки туннеля;
+// локальный прокси останавливается и при этой ошибке.
+func (a *App) stopTunnelAndProxy() error {
+	a.tunnelMu.Lock()
+	wasActive := a.tunnelRunning || a.tunnelProc != nil
+	a.tunnelMu.Unlock()
+
 	if wasActive {
 		a.log("Останавливаю туннель...", "warn")
 	}
@@ -520,10 +531,10 @@ func (a *App) stopServices() error {
 	if stopErr != nil {
 		a.log("⚠ Не удалось остановить туннель: "+stopErr.Error(), "error")
 	} else if wasActive {
+		// Успех сообщаем только при подтверждённой финализации.
 		a.log("Туннель остановлен.", "warn")
 	}
 
-	// 3. Локальный SOCKS5/HTTP прокси.
 	if a.proxy != nil && a.proxy.Running() {
 		a.log("Останавливаю локальный прокси...", "warn")
 		a.SocksStop()
@@ -589,10 +600,13 @@ func (a *App) shutdown(ctx context.Context) {
 			a.proxyEventStop = nil
 		}
 		trayRemove(a)
+		// Lifecycle-остановка: те же сервисные шаги, что и в quitApp, но
+		// системный прокси восстанавливаем безусловно (добираем бэкап прошлого
+		// сеанса), а netstack снимаем глобально — приложение уже завершается.
+		a.blockAutoRestart()
 		a.SystemProxyDisable() // снять перенаправление и восстановить настройки
-		a.TunnelStop()
+		_ = a.stopTunnelAndProxy()
 		StopWGTunnel()
-		a.SocksStop()
 	})
 }
 

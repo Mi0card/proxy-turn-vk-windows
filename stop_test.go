@@ -471,6 +471,69 @@ func TestShutdownIsIdempotent(t *testing.T) {
 	if a.proxy.Running() {
 		t.Fatal("локальный прокси остался запущен после shutdown")
 	}
+	if !a.stopRequested {
+		t.Fatal("shutdown не выставил запрет авторестарта")
+	}
+}
+
+// Lifecycle-остановка (OnShutdown) обязана идти через тот же хвост, что и quitApp:
+// процесс дождан, гейт стоит, локальный прокси остановлен, повтор безопасен.
+func TestShutdownStopsTunnel(t *testing.T) {
+	a := testClientApp(t)
+	shortStopWaits(t)
+	a.proxy = NewProxyServer(nil, nil)
+	if err := a.proxy.Start("127.0.0.1", "0", "", false, "", ""); err != nil {
+		t.Fatalf("старт локального прокси: %v", err)
+	}
+	t.Cleanup(func() { a.proxy.Stop() })
+
+	a.tunnelMu.Lock()
+	a.tunnelGen = 6
+	a.tunnelMu.Unlock()
+	msg, started := a.startTunnelIfAllowed(6, "vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "")
+	if !started || msg != "" {
+		t.Fatalf("автостарт: started=%v msg=%q", started, msg)
+	}
+	a.tunnelMu.Lock()
+	proc := a.tunnelProc
+	a.tunnelMu.Unlock()
+	if proc == nil {
+		t.Fatal("процесс не запущен")
+	}
+
+	shutDone := make(chan struct{})
+	go func() {
+		a.shutdown(context.Background())
+		close(shutDone)
+	}()
+	waitChan(t, shutDone, "shutdown")
+
+	a.tunnelMu.Lock()
+	running, cur, gate := a.tunnelRunning, a.tunnelProc, a.stopRequested
+	a.tunnelMu.Unlock()
+	if running || cur != nil {
+		t.Fatal("shutdown не остановил туннель")
+	}
+	if !gate {
+		t.Fatal("гейт авторестарта снят после shutdown")
+	}
+	if proc.ProcessState == nil {
+		t.Fatal("cmd.Wait() не завершён — процесс не дождан")
+	}
+	if a.proxy.Running() {
+		t.Fatal("локальный прокси не остановлен")
+	}
+
+	// Повторный вызов — no-op благодаря shutdownOnce, без паник.
+	shut2 := make(chan struct{})
+	go func() {
+		a.shutdown(context.Background())
+		close(shut2)
+	}()
+	waitChan(t, shut2, "повторный shutdown")
+	if a.proxy.Running() {
+		t.Fatal("прокси поднялся после повторного shutdown")
+	}
 }
 
 func TestStopReportsUnconfirmedShutdown(t *testing.T) {

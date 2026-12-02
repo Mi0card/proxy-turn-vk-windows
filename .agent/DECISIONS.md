@@ -9,10 +9,10 @@
   marks the killed generation only. A failed manual start RESTORES the previous gate (it must not
   silently unblock recovery); only a successful manual start clears it. `TunnelStop` returns an
   error and leaves state untouched unless the finalize channel closed (⇒ `cmd.Wait` ran), looping
-  over ≤3 sessions to also stop an auto-start that won the race. App exit uses the same path:
-  `stopServices()` (system proxy → `tunnelStop` → SOCKS/HTTP) ALWAYS calls the tunnel stop even when
-  idle (sets the gate), `quitApp` keeps `runtime.Quit` outside it, and `shutdown` is `sync.Once`-
-  guarded. (S27, I23.)
+  over ≤3 sessions to also stop an auto-start that won the race. App exit shares one tail,
+  `stopTunnelAndProxy()` (`tunnelStop` always, even idle, then SOCKS/HTTP): `stopServices()` adds the
+  conditional proxy restore, `shutdown` adds the unconditional one + global `StopWGTunnel` and is
+  `sync.Once`-guarded; `quitApp` keeps `runtime.Quit` outside. (S27, I23.)
 - D24 2026-12-01 [recovery, user] an unexpected engine exit while the tunnel was running auto-restarts:
   `finalizeTunnel` decides via `shouldRestartAfterExit(running, paused, intentional, shuttingDown)`,
   then `restartAfterExit` uses the SAME single-flight/budget/backoff as `ensureRestart` and aborts if
