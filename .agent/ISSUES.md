@@ -11,8 +11,14 @@
 # Caps: Open ≤40 (over → merge duplicates, close the stale, demote to P3 or drop) ·
 # Closed ≤100 (maintain.md deletes the oldest lines; git history keeps everything forever).
 
-## Open (newest first — scan this section only)
-- (none — backlog empty; next id I24)
+## Open (newest first - scan this section only)
+- I26 2026-12-03 P3 [macos] VK account login and desktop RAW are build-only on this Windows host;
+  the WKWebView login window and macOS raw netstack path need a real-Mac run check (ref D27/D28).
+- I25 2026-12-03 P3 [vk] account mode does not yet implement upstream 1.4.6's VkCallLiveness /
+  automatic hash generation; ended call links are skipped only when the API join fails, and the
+  worker budget may include them (ref upstream 56a8e5b).
+- I24 2026-12-03 P2 [raw] RAW needs a VPS redeployed with -listen-raw; existing servers fail until
+  the deploy flow is rerun or the operator adds the flag/port manually (D27).
 
 ## Closed (append-only history; grep it, never load it wholesale)
 - I23 2026-12-02 P2 [recovery] manual Stop could be defeated: `restartAfterExit` checked the gate

@@ -36,6 +36,10 @@ jobs:
           rm -rf server_src
           cp -r upstream/server ./server_src
 
+      - name: Sync deploy.sh
+        run: |
+          cp upstream/app/src/main/assets/deploy.sh ./assets/deploy.sh
+
       # Локальный слой (Windows-build-фиксы)
       # пере-накладывается поверх свежего go_client/ из upstream. Патч + источник
       # правды в .agent/local/go-client-local/. git apply внутри жёстко падает
@@ -68,8 +72,8 @@ jobs:
       - name: Check for changes
         id: diff
         run: |
-          git add -A go_client/ server_src/
-          git diff --cached --quiet go_client/ server_src/ \
+          git add -A go_client/ server_src/ assets/deploy.sh
+          git diff --cached --quiet go_client/ server_src/ assets/deploy.sh \
             && echo "changed=false" >> $GITHUB_OUTPUT \
             || echo "changed=true"  >> $GITHUB_OUTPUT
 
@@ -120,6 +124,7 @@ jobs:
             Обновлено:
             - `go_client/` — туннельный движок (`go_client`)
             - `server_src/` — серверная часть (`server`)
+            - `assets/deploy.sh` — установщик VPS (RAW/direct порты)
             - Локальный слой (Windows-build-фиксы)
               пере-наложен поверх свежего движка (`.agent/local/go-client-local/`).
 

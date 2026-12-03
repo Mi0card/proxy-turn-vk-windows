@@ -195,6 +195,31 @@
                 <option value="video">video</option>
               </select>
             </div>
+            <div class="field-row">
+              <label>Режим <span class="flag">(-mode)</span></label>
+              <select id="conn-mode" class="sel">
+                <option value="vpn">VPN (WireGuard)</option>
+                <option value="raw">RAW (без WireGuard)</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label>VK авторизация</label>
+              <select id="vk-auth" class="sel">
+                <option value="account">Аккаунт VK</option>
+                <option value="anonymous">Анонимно (устарело)</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label>Потоков на ссылку <span class="flag">(account)</span></label>
+              <div class="field-inp">
+                <input id="account-per-hash" type="number" class="inp inp-sm" value="8" min="1" max="10">
+                <span class="hint">1–10, по умолчанию 8</span>
+              </div>
+            </div>
+            <div class="field-row">
+              <label>RAW порт VPS <span class="flag">(-listen-raw)</span></label>
+              <input id="raw-port" type="text" class="inp inp-sm" value="56003">
+            </div>
             </div>
           </div>
 
@@ -225,6 +250,15 @@
             </button>
             <button class="btn btn-primary" onclick="sendCaptcha()" aria-label="Отправить токен капчи">Отправить</button>
           </div>
+        </div>
+
+        <div id="vk-account-card" class="card card--mt">
+          <div class="card-title">Аккаунт VK</div>
+          <div class="row-flex">
+            <span id="vk-account-status" class="hint">Вход не выполнен</span>
+            <button id="btn-vk-login" class="btn btn-primary" onclick="vkLogin()" aria-label="Войти в VK">Войти в VK</button>
+          </div>
+          <div class="hint">Пароль вводится только в окне VK; приложение его не сохраняет. Сессия хранится в WebView.</div>
         </div>
       </section>
 
@@ -404,6 +438,10 @@
                 <div class="field-row">
                   <label>WinDTT порт</label>
                   <input id="d-wdtt" type="text" class="inp inp-sm" value="56000">
+                </div>
+                <div class="field-row">
+                  <label>RAW порт</label>
+                  <input id="d-raw" type="text" class="inp inp-sm" value="56003">
                 </div>
               </div>
             </div>

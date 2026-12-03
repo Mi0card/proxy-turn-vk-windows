@@ -48,7 +48,7 @@ const ICO = {
 
 // Заголовки вкладок (шапка контента)
 const TAB_META = {
-  connect: { title: 'Подключение',  sub: 'Настройка туннеля WireGuard over VK TURN' },
+  connect: { title: 'Подключение',  sub: 'Туннель WireGuard или RAW over VK TURN' },
   proxy:   { title: 'Прокси',       sub: 'SOCKS5 + HTTP прокси и системный прокси' },
   routing: { title: 'Маршрутизация', sub: 'Правила распределения трафика' },
   logs:    { title: 'Логи',         sub: 'События туннеля, прокси и маршрутизации' },
@@ -73,9 +73,14 @@ const DEFAULTS = (() => {
     pxHttp:   v('px-http-port', '1081'),
     captcha:  v('captcha-mode', 'auto'),
     obfs:     v('obfs-mode', 'audio'),
+    connMode: v('conn-mode', 'vpn'),
+    vkAuth:   v('vk-auth', 'account'),
+    accountPerHash: v('account-per-hash', '8'),
+    rawPort:  v('raw-port', '56003'),
     sshPort:  v('d-port', '22'),
     wgPort:   v('d-wg', '51820'),
     wdttPort: v('d-wdtt', '56000'),
+    rawDeployPort: v('d-raw', '56003'),
   };
 })();
 
@@ -158,6 +163,7 @@ window.addEventListener('load', async () => {
   window.runtime.EventsOn('tunnel:ping',  onTunnelPing);
   window.runtime.EventsOn('deploy:log', onDeployLog);
   window.runtime.EventsOn('tunnel:wgconfig', onWgConfig);
+  window.runtime.EventsOn('vk:anon-disabled', onVkAnonDisabled);
   window.runtime.EventsOn('sysproxy:status', onSysProxyStatus);
   window.runtime.EventsOn('ruleset:progress', onRulesetProgress);
   window.runtime.EventsOn('window:visibility', onWindowVisibility);
@@ -192,6 +198,8 @@ window.addEventListener('load', async () => {
   try {
     await initProfiles();
   } catch (e) { console.error('initProfiles:', e); }
+
+  refreshVkStatus();
 
   // Восстанавливаем состояние кнопок прокси (если прокси уже запущен).
   try {
@@ -313,6 +321,16 @@ function loadConfig(cfg) {
   if (cfg.obfs_mode && om) {
     for (let o of om.options) if (o.value === cfg.obfs_mode) o.selected = true;
   }
+  const cmode = document.getElementById('conn-mode');
+  if (cfg.conn_mode && cmode) {
+    for (let o of cmode.options) if (o.value === cfg.conn_mode) o.selected = true;
+  }
+  const va = document.getElementById('vk-auth');
+  if (cfg.vk_auth && va) {
+    for (let o of va.options) if (o.value === cfg.vk_auth) o.selected = true;
+  }
+  if (cfg.raw_port) setVal('raw-port', cfg.raw_port);
+  if (cfg.account_per_hash) setVal('account-per-hash', cfg.account_per_hash);
 
   const rvt = document.getElementById('rr-via-tunnel');
   if (rvt && cfg.rules_via_tunnel !== undefined) rvt.checked = !!cfg.rules_via_tunnel;
@@ -350,6 +368,10 @@ function collectConfig() {
     listen:       getVal('listen') || DEFAULTS.listen,
     captcha_mode: document.getElementById('captcha-mode').value,
     obfs_mode:    document.getElementById('obfs-mode')?.value || DEFAULTS.obfs,
+    conn_mode:    document.getElementById('conn-mode')?.value || DEFAULTS.connMode,
+    raw_port:     getVal('raw-port') || DEFAULTS.rawPort,
+    vk_auth:      document.getElementById('vk-auth')?.value || DEFAULTS.vkAuth,
+    account_per_hash: getVal('account-per-hash') || DEFAULTS.accountPerHash,
     device_id:    '',   // заполнится на Go-стороне
     px_host:      getVal('px-host') || DEFAULTS.pxHost,
     px_socks_port: getVal('px-port') || DEFAULTS.pxSocks,
@@ -396,6 +418,7 @@ function collectProfile() {
     listen:       getVal('listen') || DEFAULTS.listen,
     captcha_mode: setSel('captcha-mode', DEFAULTS.captcha),
     obfs_mode:    setSel('obfs-mode', DEFAULTS.obfs),
+    conn_mode:    setSel('conn-mode', DEFAULTS.connMode),
   };
 }
 
@@ -415,6 +438,7 @@ function applyProfile(p) {
   };
   setOpt('captcha-mode', p.captcha_mode);
   setOpt('obfs-mode', p.obfs_mode);
+  setOpt('conn-mode', p.conn_mode || DEFAULTS.connMode);
 }
 
 // Сбрасывает поля подключения к пустым значениям.
@@ -422,7 +446,7 @@ function clearForm() {
   setVkHashes('');
   const direct = (id) => { const el = document.getElementById(id); if (el) el.value = ''; };
   direct('srv'); direct('sec'); direct('n-workers'); direct('listen');
-  direct('captcha-mode'); direct('obfs-mode');
+  direct('captcha-mode'); direct('obfs-mode'); direct('conn-mode');
 }
 
 // Снимок текущей формы в виде «профиля» (без имени) для dirty-проверки.
@@ -434,7 +458,7 @@ function formSnapshot() {
 
 function profilesEqual(a, b) {
   if (!a || !b) return false;
-  return ['vk','srv','sec','n','listen','captcha_mode','obfs_mode']
+  return ['vk','srv','sec','n','listen','captcha_mode','obfs_mode','conn_mode']
     .every(k => (a[k] || '') === (b[k] || ''));
 }
 
@@ -628,7 +652,7 @@ async function confirmProfileModal() {
       showToast('Профиль с таким именем уже существует', 'error');
       return;
     }
-    const p = { name, vk: '', srv: '', sec: '', n: DEFAULTS.workers, listen: DEFAULTS.listen, captcha_mode: DEFAULTS.captcha, obfs_mode: DEFAULTS.obfs };
+    const p = { name, vk: '', srv: '', sec: '', n: DEFAULTS.workers, listen: DEFAULTS.listen, captcha_mode: DEFAULTS.captcha, obfs_mode: DEFAULTS.obfs, conn_mode: DEFAULTS.connMode };
     await window.go.main.App.SaveProfile(p);
     state.connProfiles.push(p);
     state.activeProfile = name;
@@ -701,6 +725,7 @@ async function importQwdtt(link) {
     listen: r.listen,
     captcha_mode: 'auto',
     obfs_mode: 'audio',
+    conn_mode: DEFAULTS.connMode,
   };
   await window.go.main.App.SaveProfile(p);
   await window.go.main.App.SetActiveProfile(name);
@@ -726,6 +751,10 @@ async function connect() {
   const lst = getVal('listen').trim()    || DEFAULTS.listen;
   const cm  = document.getElementById('captcha-mode').value;
   const om  = document.getElementById('obfs-mode')?.value || DEFAULTS.obfs;
+  const connMode = document.getElementById('conn-mode')?.value || DEFAULTS.connMode;
+  const rawPort  = getVal('raw-port') || DEFAULTS.rawPort;
+  const vkAuth   = document.getElementById('vk-auth')?.value || DEFAULTS.vkAuth;
+  const perHash  = getVal('account-per-hash') || DEFAULTS.accountPerHash;
 
   if (!vk)  { log('Введите VK хеш!',    'error'); return; }
   if (!srv) { log('Введите адрес VPS!', 'error'); return; }
@@ -745,7 +774,23 @@ async function connect() {
     const deviceID = cfg.device_id || '';
 
     log('Подключение → ' + srv, 'info');
-    const err = await window.go.main.App.TunnelStart(hash, srv, sec, n, lst, cm, deviceID, om);
+    if (vkAuth === 'account') {
+      const vkErr = await window.go.main.App.VkEnsureLogin();
+      if (vkErr) {
+        log('VK: ' + vkErr, 'error');
+        showToast('Вход в VK не выполнен: ' + vkErr);
+        btn.disabled = false;
+        return;
+      }
+      refreshVkStatus();
+    }
+
+    log('Подключение  ' + srv + ' (' + (connMode === 'raw' ? 'RAW' : 'WireGuard') + ')', 'info');
+    if (connMode === 'raw') {
+      log('RAW: сервер должен быть развёрнут с -listen-raw (порт ' + rawPort + ').', 'info');
+    }
+    const err = await window.go.main.App.TunnelStart(hash, srv, sec, n, lst, cm, deviceID, om,
+      connMode, rawPort, vkAuth, perHash);
     if (err) {
       log('Ошибка: ' + err, 'error');
       showToast('Не удалось подключиться: ' + err);
@@ -762,6 +807,47 @@ async function connect() {
     // Состояние кнопки по факту запуска туннеля (setBusy(false) её переключает).
     updateTunnelUI();
   }
+}
+
+async function refreshVkStatus() {
+  try {
+    const s = await window.go.main.App.VkAuthStatus();
+    const el = document.getElementById('vk-account-status');
+    const btn = document.getElementById('btn-vk-login');
+    if (el) {
+      el.textContent = s.logged_in ? 'Вход выполнен' : (s.ever_logged_in ? 'Нужно обновить вход в VK' : 'Вход не выполнен');
+    }
+    if (btn) btn.textContent = s.ever_logged_in ? 'Войти заново' : 'Войти в VK';
+  } catch (e) { console.error('VkAuthStatus:', e); }
+}
+
+async function vkLogin() {
+  const btn = document.getElementById('btn-vk-login');
+  setBusy(btn, true, 'Вход...');
+  try {
+    const err = await window.go.main.App.VkEnsureLogin();
+    if (err) {
+      log('VK: ' + err, 'error');
+      showToast('Вход в VK не выполнен: ' + err);
+      return;
+    }
+    log('VK: вход выполнен.', 'success');
+    showToast('Вход в VK выполнен', 'success');
+  } catch (e) {
+    log('VK: ' + e, 'error');
+  } finally {
+    setBusy(btn, false);
+    refreshVkStatus();
+  }
+}
+
+function onVkAnonDisabled() {
+  const va = document.getElementById('vk-auth');
+  if (va) va.value = 'account';
+  saveConfig();
+  log('VK отключил анонимный вход. Войдите в аккаунт VK и подключитесь снова.', 'error');
+  showToast('Нужен вход в VK: анонимный режим отключён', 'error');
+  refreshVkStatus();
 }
 
 async function pauseResume() {
@@ -1564,6 +1650,7 @@ async function deploy() {
   const pwd  = getVal('d-pwd');
   const wg   = getVal('d-wg').trim()   || DEFAULTS.wgPort;
   const wdtt = getVal('d-wdtt').trim() || DEFAULTS.wdttPort;
+  const raw  = getVal('d-raw').trim()  || DEFAULTS.rawDeployPort;
 
   if (!ip || !user) { deployLog('Введите IP и пользователя!', 'error'); return; }
 
@@ -1590,7 +1677,7 @@ async function deploy() {
     const botToken  = getVal('d-bot-token')  || '';
 
     setBusy(btn, true, '…  Деплой');
-    await window.go.main.App.DeployRun(ip, port, user, pwd, wg, wdtt, tunnelPwd, adminID, botToken, fp.fingerprint);
+    await window.go.main.App.DeployRun(ip, port, user, pwd, wg, wdtt, raw, tunnelPwd, adminID, botToken, fp.fingerprint);
   } catch (e) {
     deployLog('Ошибка деплоя: ' + e, 'error');
     showToast('Deploy: ' + e);

@@ -3,6 +3,17 @@
 # Cap 50 active lines; maintain.md moves superseded/expired ones to the Archive section.
 # Format: `D<n> <YYYY-MM-DD> [scope] decision — why. (Supersedes D<m>.)`
 
+- D28 2026-12-03 [api] VK account is the default auth mode: native WebView login -> web_token ->
+  messages.getCallToken -> OK auth.anonymLogin -> vchat.joinConversationByLink; creds are written to
+  `vk-creds.json` for startup and refreshed through `VK_AUTH_REQUIRED`/`TURN_CREDS` stdin. Anonymous
+  remains selectable but is deprecated (VK disabled anonymous calls on 2026-12-02). (S28, upstream 1.4.6.)
+- D27 2026-12-03 [raw, stack] desktop RAW does not use a TUN driver: `RAWCONF` from the local engine
+  layer builds a gvisor netstack, and raw IP packets are pumped over a connected local UDP socket to
+  `go_client -mode raw`; server must run `-listen-raw` (default 56003, deploy passes WDTT_RAW_PORT).
+  (S28.)
+- D26 2026-12-03 [sync] engine synced to upstream v1.4.6; sync.yml now also copies upstream
+  `app/src/main/assets/deploy.sh` -> `assets/deploy.sh` so RAW/direct server flags stop drifting.
+  (S28.)
 - D25 2026-12-02 [tunnel, recovery] manual Stop has absolute priority over every auto-restart:
   `TunnelStop` sets `stopRequested` (hard gate) before touching the process; auto-starts go only
   through `startTunnelIfAllowed` (gen + gate + spawn in ONE `tunnelMu` section); `intentionalExitGen`

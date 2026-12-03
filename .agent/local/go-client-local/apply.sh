@@ -3,7 +3,8 @@
 #
 # The layer carries the local deltas that must survive every upstream sync:
 #   GOOS=windows build compatibility (listenUDP with retry + dynamic-port
-#   fallback, and TUN-fd unavailable on Windows).
+#   fallback, TUN-fd unavailable on Windows) and the desktop-only `-mode raw`
+#   path (raw IP over the local UDP listener, plus a machine-readable RAWCONF).
 # Source of truth: this file + go-client-local.patch in this directory.
 # Upstream sync (sync.yml) wipes go_client/ (rm -rf + cp -r), so this script is
 # run right after the copy to bring the deltas back as a reviewable layer inside

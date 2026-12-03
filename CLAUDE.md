@@ -104,7 +104,7 @@ Unattended (oneshot, CI): question budget spent up front; the `(assumed)` ledger
   auto-synced from `SpaceNeuroX/proxy-turn-vk-android` — never edit them locally, EXCEPT the
   carved-out local go_client layer re-applied after each sync from
   `.agent/local/go-client-local/` (patch + apply.sh; Windows-build fixes; idempotent, fail-loud on drift).
-- Commands — build: `.\build.ps1` (needs Wails CLI + MSYS2 GCC; unverified locally) ·
+- Commands — build: `.\build.ps1` (verified locally with Wails v2.16.0 + MSYS2 GCC) ·
   compile/test root: `go build ./...`, `go test ./...` · lint: `go vet ./...` (no linter; gofmt)
   · engine: `cd go_client && go build ./...`, `cd server_src && GOOS=linux GOARCH=amd64 go build ./...`
   (server_src only compiles for linux/amd64; its tests only run on Linux)

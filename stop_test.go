@@ -82,7 +82,7 @@ func waitForGate(t *testing.T, a *App) {
 func TestManualStartKeepsGateOnFailure(t *testing.T) {
 	a := &App{clientExe: filepath.Join(t.TempDir(), "missing.exe"), stopRequested: true}
 
-	msg := a.TunnelStart("vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "")
+	msg := a.TunnelStart("vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "", "vpn", "", "anonymous", "")
 	if msg == "" {
 		t.Fatal("ожидалась ошибка запуска (exe отсутствует)")
 	}
@@ -102,7 +102,7 @@ func TestManualStartClearsGate(t *testing.T) {
 	a.stopRequested = true
 	a.tunnelMu.Unlock()
 
-	if msg := a.TunnelStart("vk", "srv", "sec", "1", "127.0.0.1:0", "", "", ""); msg != "" {
+	if msg := a.TunnelStart("vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "", "vpn", "", "anonymous", ""); msg != "" {
 		t.Fatalf("TunnelStart: %s", msg)
 	}
 	a.tunnelMu.Lock()
@@ -120,7 +120,7 @@ func TestManualStartClearsGate(t *testing.T) {
 func TestStartTunnelIfAllowedRejectsGateAndStaleGen(t *testing.T) {
 	a := &App{clientExe: filepath.Join(t.TempDir(), "missing.exe"), tunnelGen: 2, stopRequested: true}
 	start := func(gen uint64) (string, bool) {
-		return a.startTunnelIfAllowed(gen, "vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "")
+		return a.startTunnelIfAllowed(gen, "vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "", "vpn", "", "anonymous", "", "")
 	}
 
 	if _, started := start(2); started {
@@ -203,7 +203,7 @@ func TestStopKillsRunningProcess(t *testing.T) {
 	a.tunnelGen = 3
 	a.tunnelMu.Unlock()
 
-	msg, started := a.startTunnelIfAllowed(3, "vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "")
+	msg, started := a.startTunnelIfAllowed(3, "vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "", "vpn", "", "anonymous", "", "")
 	if !started || msg != "" {
 		t.Fatalf("автостарт: started=%v msg=%q", started, msg)
 	}
@@ -334,7 +334,7 @@ func TestQuitPathStopsTunnelViaGate(t *testing.T) {
 	a.tunnelMu.Lock()
 	a.tunnelGen = 4
 	a.tunnelMu.Unlock()
-	msg, started := a.startTunnelIfAllowed(4, "vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "")
+	msg, started := a.startTunnelIfAllowed(4, "vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "", "vpn", "", "anonymous", "", "")
 	if !started || msg != "" {
 		t.Fatalf("автостарт: started=%v msg=%q", started, msg)
 	}
@@ -422,7 +422,7 @@ func TestQuitPathBlocksPendingCrashRestart(t *testing.T) {
 	}
 
 	// Даже до отпускания паузы фоновый старт запрещён.
-	if _, started := a.startTunnelIfAllowed(1, "vk", "srv", "sec", "1", "127.0.0.1:0", "", "", ""); started {
+	if _, started := a.startTunnelIfAllowed(1, "vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "", "vpn", "", "anonymous", "", ""); started {
 		t.Fatal("после начала shutdown автостарт разрешён")
 	}
 
@@ -490,7 +490,7 @@ func TestShutdownStopsTunnel(t *testing.T) {
 	a.tunnelMu.Lock()
 	a.tunnelGen = 6
 	a.tunnelMu.Unlock()
-	msg, started := a.startTunnelIfAllowed(6, "vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "")
+	msg, started := a.startTunnelIfAllowed(6, "vk", "srv", "sec", "1", "127.0.0.1:0", "", "", "", "vpn", "", "anonymous", "", "")
 	if !started || msg != "" {
 		t.Fatalf("автостарт: started=%v msg=%q", started, msg)
 	}

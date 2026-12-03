@@ -51,5 +51,6 @@ if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: wails build" -ForegroundColor Red; 
 
 $src = "$root\build\bin\WinDTT.exe"
 $dst = "$root\build\bin\WinDTT-v$ver.exe"
+if (Test-Path $dst) { Remove-Item $dst -Force }
 Rename-Item $src $dst -Force
 Write-Host "=== Done: $dst ===" -ForegroundColor Green

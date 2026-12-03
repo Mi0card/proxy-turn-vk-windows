@@ -5,6 +5,17 @@ wdtt
 assets/server/wdtt-server
 go_client/wg-turn-client
 go_client/wg-turn-client.exe
+server_src/wg-turn-client
+frontend/wailsjs/
+
+# Wails-generated scaffolding
+build/windows/info.json
+build/windows/wails.exe.manifest
+
+# Runtime secrets/cache written next to the executable
+vk-creds.json
+webview2_vk/
+webview2_captcha/
 
 # Upstream clone (sync.yml)
 upstream/

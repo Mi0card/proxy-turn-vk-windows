@@ -3,16 +3,19 @@
 ## Architecture (≤10 lines — how the pieces talk; MAP.md owns the directory list)
 Wails v2 desktop app (`main.go`) embeds `frontend/` (vanilla JS), `wdtt-client.exe` (tunnel engine,
 go:embed), `assets/server/wdtt-server` (Linux binary) and `assets/deploy.sh`. The Go backend (`app.go`)
-spawns `wdtt-client.exe` as a child process (WireGuard-over-VK-TURN tunnel, pion TURN), reads its
-stdout for events, and wraps it with SOCKS5/HTTP proxies (`proxy.go`, gvisor netstack, no admin).
-Rule-based routing (`ruleset_manager.go`) filters traffic; Windows system proxy (`system_proxy.go` +
-`syscall_windows.go`) redirects WinINET traffic. Deploy/remove push the embedded `wdtt-server` to a
-VPS over SSH (`golang.org/x/crypto/ssh`) with fingerprint verification. VK captcha is solved by the
-user in a native WebView2 (Windows) / WKWebView (macOS) window, then fed back to the engine.
+spawns `wdtt-client.exe` as a child process (WireGuard-over-VK-TURN or desktop RAW, pion TURN), reads
+its stdout for events, and wraps it with SOCKS5/HTTP proxies (`proxy.go`, gvisor netstack, no admin).
+RAW (`raw.go`) pumps raw IP between that netstack and the engine's local UDP socket; the engine side
+is a local layer extension (`-mode raw`). Rule-based routing (`ruleset_manager.go`) filters traffic;
+Windows system proxy (`system_proxy.go` + `syscall_windows.go`) redirects WinINET traffic.
+Deploy/remove push the embedded `wdtt-server` to a VPS over SSH (`golang.org/x/crypto/ssh`) with
+fingerprint verification. VK captcha/login are solved in native WebView2 (Windows) / WKWebView (macOS)
+windows; VK account TURN credentials are fetched with the VK API and injected through engine stdin.
 `go_client/` and `server_src/` are two separate Go modules auto-synced from the upstream Android repo.
 
 ## Constraints & non-goals (hard requirements; things deliberately unsupported)
-- NO proxy/feature requires admin rights — deliberate architecture; do not break in proxy.go/system_proxy.go.
+- NO proxy/feature requires admin rights - deliberate architecture; do not break in proxy.go/system_proxy.go.
+  Desktop RAW also uses userspace netstack + local UDP, never a TUN driver.
 - System proxy settings must auto-restore on app close/crash (WinINET HKCU) — defer/recover is load-bearing.
 - `go_client/` and `server_src/` are auto-synced: NEVER edit locally; bugs there are upstream fixes
   (amurcanov/proxy-turn-vk-android), not local patches.
@@ -24,12 +27,15 @@ user in a native WebView2 (Windows) / WKWebView (macOS) window, then fed back to
 
 ## Glossary (domain terms with exact meanings — misreading one produces wrong code)
 - wdtt:// link — deeplink carrying connection params (vk/srv/sec/n) for the tunnel.
-- TURN — relay protocol (pion/turn) used to bridge to VK; "WireGuard over VK TURN" = the tunnel.
-- netstack — gvisor userspace TCP/IP stack; lets proxies run without OS admin/privileges.
+- TURN - relay protocol (pion/turn) used to bridge to VK; "WireGuard over VK TURN" = the tunnel.
+- RAW - no-WireGuard mode: raw IPv4 packets over the same TURN/obfs path; server needs `-listen-raw`.
+- VK account mode - default auth since 2026-12: VK web login -> web_token -> API join -> TURN creds
+  injected into the engine (`VK_AUTH_REQUIRED`/`TURN_CREDS`); anonymous calls are disabled by VK.
+- netstack - gvisor userspace TCP/IP stack; lets proxies run without OS admin/privileges.
 - WinINET — Windows internet settings store (registry HKCU) that browsers/Office honor.
 - ruleset — routing rule set: `domain:`, `domain-suffix:`, `keyword:`, `regex:`, `cidr:`, `ip:` and
   `ruleset:geosite-<g>`/`geoip-<g>` from v2ray protobuf dat files; policies block/direct/proxy, first match wins.
-- AppVersion — version const in app.go (`0.3.4`); bumping it triggers the CI build.
+- AppVersion - version const in app.go (`0.3.5`); bumping it triggers the CI build.
 - CaptchaMode / ObfsMode — per-profile tunnel options surfaced in the UI and passed to the engine.
 
 ## Landmines (cross-cutting gotchas, ≤15; area-specific ones belong in .agent/areas/)

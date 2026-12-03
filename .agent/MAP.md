@@ -6,6 +6,9 @@
 / (root module `wdtt`) — Wails GUI app: backend + go:embed of frontend & binaries
   - app.go — backend: tunnel lifecycle, config/profiles, deploy, watchdog; entry: main.go; version const AppVersion
   - proxy.go — SOCKS5 + HTTP proxies over WireGuard netstack (gvisor); no admin rights
+  - raw.go — desktop RAW bridge: gvisor netstack ⇄ engine local UDP (no TUN/admin)
+  - vk_auth.go — VK web-login token, API join, TURN creds cache/injection
+  - vk_login_webview_{windows,darwin,other}.go — native VK login windows + token JS
   - ruleset_manager.go — rule-based routing (domain/cidr/ip + geosite/geoip dat files)
   - system_proxy.go — Windows system proxy wrapper over WinINET (macOS: checkbox hidden)
   - syscall_windows.go / syscall_unix.go / syscall_darwin.go — WinINET & cross-compile stubs

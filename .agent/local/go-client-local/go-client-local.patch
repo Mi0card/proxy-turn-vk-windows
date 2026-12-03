@@ -50,7 +50,7 @@ index 0000000..d8a3af8
 +	return conn, nil
 +}
 diff --git a/go_client/main.go b/go_client/main.go
-index 108af15..cc9e14d 100644
+index a99fa17..f9e6798 100644
 --- a/go_client/main.go
 +++ b/go_client/main.go
 @@ -9,6 +9,7 @@ import (
@@ -61,7 +61,34 @@ index 108af15..cc9e14d 100644
  	"strings"
  	"sync"
  	"sync/atomic"
-@@ -316,9 +317,9 @@ func main() {
+@@ -186,7 +187,7 @@ func main() {
+ 	dnsFallback := flag.String("dns-fallback", "", "DNS текущей сети (оператора/роутера) через запятую — запасной для -go-dns, основной для -go-dns operator")
+ 	obfsMode := flag.String("obfs", "audio", "режим обфускации (audio/video)")
+ 	checkHashes := flag.Bool("check-hashes", false, "проверить VK-хеши и выйти")
+-	connMode := flag.String("mode", "vpn", "режим клиента (vpn|socks|rawtun)")
++	connMode := flag.String("mode", "vpn", "режим клиента (vpn|socks|rawtun|raw)")
+ 	socksAddr := flag.String("socks", "127.0.0.1:1080", "локальный SOCKS5 (только -mode socks)")
+ 	socksAuth := flag.Bool("socks-auth", false, "требовать логин и пароль SOCKS5")
+ 	socksUser := flag.String("socks-user", "", "логин SOCKS5")
+@@ -203,7 +204,7 @@ func main() {
+ 
+ 	flag.Parse()
+ 	activeConnMode := strings.ToLower(strings.TrimSpace(*connMode))
+-	if activeConnMode != "socks" && activeConnMode != "rawtun" {
++	if activeConnMode != "socks" && activeConnMode != "rawtun" && activeConnMode != "raw" {
+ 		activeConnMode = "vpn"
+ 	}
+ 	if activeConnMode == "socks" && *socksAuth {
+@@ -294,7 +295,7 @@ func main() {
+ 		WrapKey:   wrapKey,
+ 		ObfsMode:  normalizeObfsMode(*obfsMode),
+ 		NoDTLS:    *noDTLS,
+-		RawMode:   activeConnMode == "rawtun",
++		RawMode:   activeConnMode == "rawtun" || activeConnMode == "raw",
+ 		Transport: activeTurnTransport,
+ 	}
+ 
+@@ -371,9 +372,9 @@ func main() {
  	stopLocalConn := context.AfterFunc(ctx, func() { _ = localConn.Close() })
  	defer stopLocalConn()
  
@@ -73,14 +100,38 @@ index 108af15..cc9e14d 100644
 +		localPort = strconv.Itoa(ua.Port)
  	}
  
- 	numGroups := (*numW + workersPerGroup - 1) / workersPerGroup
-@@ -397,5 +397,5 @@ func main() {
+ 	numGroups := (*numW + groupSize - 1) / groupSize
+@@ -396,7 +397,7 @@ func main() {
  	log.Printf("[КЛИЕНТ] TLS: Chrome 146 fingerprint")
- 	log.Printf("[КЛИЕНТ] Воркеров: %d (групп: %d, по %d)", *numW, numGroups, workersPerGroup)
+ 	log.Printf("[КЛИЕНТ] Воркеров: %d (групп: %d, по %d)", *numW, numGroups, groupSize)
  	log.Printf("[КЛИЕНТ] Хешей: %d", len(hashes))
 -	log.Printf("[КЛИЕНТ] Слушаю: %s | Пир: %s", *listen, *peerAddr)
 +	log.Printf("[КЛИЕНТ] Слушаю: %s | Пир: %s", localConn.LocalAddr(), *peerAddr)
  	log.Printf("[КЛИЕНТ] TURN-транспорт: %s", strings.ToUpper(tp.Transport))
+ 	if len(tp.Hosts) > 0 {
+ 		log.Printf("[КЛИЕНТ] Свои TURN-адреса: %s", strings.Join(tp.Hosts, ", "))
+@@ -449,6 +450,10 @@ func main() {
+ 					return
+ 				}
+ 				ip, dnsCSV, mtuStr := parts[0], parts[1], parts[2]
++				// Desktop host reads this line to build its userspace netstack;
++				// the actual bound address matters because listenUDP may fall back
++				// to a dynamic port on Windows.
++				fmt.Printf("RAWCONF:%s|%s|%s|%s\n", ip, dnsCSV, mtuStr, localConn.LocalAddr())
+ 				fmt.Println()
+ 				fmt.Println("╔══════════════ RAW Конфиг ══════════════╗")
+ 				fmt.Printf("║ %-40s ║\n", fmt.Sprintf("IP = %s", ip))
+@@ -456,6 +461,10 @@ func main() {
+ 				fmt.Printf("║ %-40s ║\n", fmt.Sprintf("MTU = %s", mtuStr))
+ 				fmt.Println("╚══════════════════════════════════════╝")
+ 
++				if activeConnMode == "raw" {
++					log.Printf("[RAW] Desktop raw-IP через локальный UDP %s", localConn.LocalAddr())
++					return
++				}
+ 				if *tunFdSock == "" {
+ 					log.Println("[RAW] Ошибка: -tun-fd-sock не указан")
+ 					return
 diff --git a/go_client/tun_fd.go b/go_client/tun_fd.go
 index 7ebd698..0b31597 100644
 --- a/go_client/tun_fd.go

@@ -33,6 +33,9 @@ type wgTunnel struct {
 	tnet   *netstack.Net
 	dns    []netip.Addr // DNS-серверы нетстака (для параллельного резолвера)
 	active bool
+	// RAW-режим (desktop): userspace netstack + локальный UDP-мост.
+	rawDev  wgtunDevice
+	rawConn *net.UDPConn
 	// gen — поколение туннеля, которому принадлежит устройство (0 = нет
 	// сессии). Меняется только под mu, вместе с dev/tnet/active: проверка
 	// поколения и установка устройства — одна критическая секция.
@@ -49,6 +52,14 @@ var errWGTunnelStale = errors.New("netstack: устаревшее поколен
 // wgTun.mu. active сбрасывается сразу: иначе ошибка создания нового
 // устройства оставит ложное «туннель активен» без устройства.
 func closeWGTunnelLocked() {
+	if wgTun.rawConn != nil {
+		_ = wgTun.rawConn.Close()
+		wgTun.rawConn = nil
+	}
+	if wgTun.rawDev != nil {
+		_ = wgTun.rawDev.Close()
+		wgTun.rawDev = nil
+	}
 	if wgTun.dev != nil {
 		wgTun.dev.Close()
 		wgTun.dev = nil

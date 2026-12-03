@@ -12,7 +12,7 @@ func TestDeadlineBurstLimit(t *testing.T) {
 	}{
 		{0, 1},
 		{1, 1},
-		{4, 4}, // account-mode максимум
+		{4, 4}, // account-mode потоков на ссылку (может быть 1..10)
 		{9, 9}, // значение по умолчанию
 		{108, 108},
 	}

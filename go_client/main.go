@@ -80,6 +80,8 @@ func classifyHashCheckError(err error) (string, string) {
 	}
 	text := strings.ToLower(err.Error())
 	switch {
+	case isVkAnonDisabledError(err):
+		return "auth", "VK отключил анонимный вход: нужен вход через аккаунт VK"
 	case strings.Contains(text, "captcha_required") || strings.Contains(text, "captcha_wait_required"):
 		return "captcha", "VK просит капчу"
 	case strings.Contains(text, "call not found") ||
@@ -172,6 +174,7 @@ func main() {
 	vkHash := flag.String("vk", "", "хеши VK-звонков (через запятую)")
 	peerAddr := flag.String("peer", "", "адрес:порт VPS сервера")
 	numW := flag.Int("n", 9, "количество воркеров")
+	accountPerHash := flag.Int("account-per-hash", accountDefaultWorkersPerHash, "потоков на одну ссылку в режиме аккаунта VK (1-10; квота VK — 10)")
 	pingOnly := flag.Bool("ping-only", false, "запустить только замер задержки и выйти")
 
 	deviceID := flag.String("device-id", "unknown", "уникальный ID устройства")
@@ -184,7 +187,7 @@ func main() {
 	dnsFallback := flag.String("dns-fallback", "", "DNS текущей сети (оператора/роутера) через запятую — запасной для -go-dns, основной для -go-dns operator")
 	obfsMode := flag.String("obfs", "audio", "режим обфускации (audio/video)")
 	checkHashes := flag.Bool("check-hashes", false, "проверить VK-хеши и выйти")
-	connMode := flag.String("mode", "vpn", "режим клиента (vpn|socks|rawtun)")
+	connMode := flag.String("mode", "vpn", "режим клиента (vpn|socks|rawtun|raw)")
 	socksAddr := flag.String("socks", "127.0.0.1:1080", "локальный SOCKS5 (только -mode socks)")
 	socksAuth := flag.Bool("socks-auth", false, "требовать логин и пароль SOCKS5")
 	socksUser := flag.String("socks-user", "", "логин SOCKS5")
@@ -201,7 +204,7 @@ func main() {
 
 	flag.Parse()
 	activeConnMode := strings.ToLower(strings.TrimSpace(*connMode))
-	if activeConnMode != "socks" && activeConnMode != "rawtun" {
+	if activeConnMode != "socks" && activeConnMode != "rawtun" && activeConnMode != "raw" {
 		activeConnMode = "vpn"
 	}
 	if activeConnMode == "socks" && *socksAuth {
@@ -268,15 +271,11 @@ func main() {
 	if *numW > maxWorkers {
 		*numW = maxWorkers
 	}
+	groupSize := workersPerGroup
 	if getVkAuthMode() == "account" {
-		const accountMaxWorkers = 4
-		if *numW > accountMaxWorkers {
-			log.Printf("[КЛИЕНТ] Аккаунт VK: TURN-квота ~%d relay на сессию, потоков %d -> %d", accountMaxWorkers, *numW, accountMaxWorkers)
-			*numW = accountMaxWorkers
-		}
-		if *numW < 1 {
-			*numW = 1
-		}
+		requested := *numW
+		*numW, groupSize = accountWorkerPlan(requested, *accountPerHash, len(hashes))
+		log.Printf("[КЛИЕНТ] Аккаунт VK: %d потоков на ссылку × %d ссылок (запрошено %d, запущу %d)", groupSize, len(hashes), requested, *numW)
 	} else {
 		if *numW < workersPerGroup {
 			*numW = workersPerGroup
@@ -296,7 +295,7 @@ func main() {
 		WrapKey:   wrapKey,
 		ObfsMode:  normalizeObfsMode(*obfsMode),
 		NoDTLS:    *noDTLS,
-		RawMode:   activeConnMode == "rawtun",
+		RawMode:   activeConnMode == "rawtun" || activeConnMode == "raw",
 		Transport: activeTurnTransport,
 	}
 
@@ -378,7 +377,7 @@ func main() {
 		localPort = strconv.Itoa(ua.Port)
 	}
 
-	numGroups := (*numW + workersPerGroup - 1) / workersPerGroup
+	numGroups := (*numW + groupSize - 1) / groupSize
 
 	wrapStatus := "OFF"
 	if len(wrapKey) == wrapKeyLen {
@@ -396,7 +395,7 @@ func main() {
 	log.Println("[КЛИЕНТ] ═══════════════════════════════════════")
 	log.Printf("[КЛИЕНТ] VK Creds: 2 stable app_id с циклическим fallback")
 	log.Printf("[КЛИЕНТ] TLS: Chrome 146 fingerprint")
-	log.Printf("[КЛИЕНТ] Воркеров: %d (групп: %d, по %d)", *numW, numGroups, workersPerGroup)
+	log.Printf("[КЛИЕНТ] Воркеров: %d (групп: %d, по %d)", *numW, numGroups, groupSize)
 	log.Printf("[КЛИЕНТ] Хешей: %d", len(hashes))
 	log.Printf("[КЛИЕНТ] Слушаю: %s | Пир: %s", localConn.LocalAddr(), *peerAddr)
 	log.Printf("[КЛИЕНТ] TURN-транспорт: %s", strings.ToUpper(tp.Transport))
@@ -451,6 +450,10 @@ func main() {
 					return
 				}
 				ip, dnsCSV, mtuStr := parts[0], parts[1], parts[2]
+				// Desktop host reads this line to build its userspace netstack;
+				// the actual bound address matters because listenUDP may fall back
+				// to a dynamic port on Windows.
+				fmt.Printf("RAWCONF:%s|%s|%s|%s\n", ip, dnsCSV, mtuStr, localConn.LocalAddr())
 				fmt.Println()
 				fmt.Println("╔══════════════ RAW Конфиг ══════════════╗")
 				fmt.Printf("║ %-40s ║\n", fmt.Sprintf("IP = %s", ip))
@@ -458,6 +461,10 @@ func main() {
 				fmt.Printf("║ %-40s ║\n", fmt.Sprintf("MTU = %s", mtuStr))
 				fmt.Println("╚══════════════════════════════════════╝")
 
+				if activeConnMode == "raw" {
+					log.Printf("[RAW] Desktop raw-IP через локальный UDP %s", localConn.LocalAddr())
+					return
+				}
 				if *tunFdSock == "" {
 					log.Println("[RAW] Ошибка: -tun-fd-sock не указан")
 					return
@@ -546,17 +553,17 @@ func main() {
 			prevWaitReady = ch
 		}
 
-		startIdx := g * workersPerGroup
-		endIdx := startIdx + workersPerGroup
+		startIdx := g * groupSize
+		endIdx := startIdx + groupSize
 		if endIdx > *numW {
 			endIdx = *numW
 		}
-		groupSize := endIdx - startIdx
-		if groupSize <= 0 {
+		thisGroupSize := endIdx - startIdx
+		if thisGroupSize <= 0 {
 			continue
 		}
 
-		ids := make([]int, groupSize)
+		ids := make([]int, thisGroupSize)
 		for i := range ids {
 			ids[i] = workerIDCounter
 			workerIDCounter++

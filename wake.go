@@ -191,6 +191,11 @@ func (a *App) restartAfterExit(reason string, invalidGen uint64) bool {
 	if params == nil {
 		return false
 	}
+	paramsCopy := *params
+	params = &paramsCopy
+	if params.vkAuth == "account" {
+		params.vkCredsFile = a.prepareVkCredsFile(params.vk)
+	}
 	now := time.Now().UnixMilli()
 	if shouldHaltRestarts(attempts, maxRestartAttempts, lastActiveAt, now, int64(restartStaleWindow/time.Millisecond)) {
 		a.handleCritical("⚠ Много неудачных перезапусков — туннель остановлен. Проверьте сеть/пароль.")
@@ -204,7 +209,8 @@ func (a *App) restartAfterExit(reason string, invalidGen uint64) bool {
 	// Проверка гейта и запуск — одна секция tunnelMu (startTunnelIfAllowed):
 	// Stop, нажатый во время паузы, отменяет восстановление атомарно.
 	msg, started := a.startTunnelIfAllowed(invalidGen, params.vk, params.srv, params.sec,
-		params.n, params.listen, params.captchaMode, params.deviceID, params.obfsMode)
+		params.n, params.listen, params.captchaMode, params.deviceID, params.obfsMode,
+		params.connMode, params.rawPort, params.vkAuth, params.accountPerHash, params.vkCredsFile)
 	if !started {
 		return false
 	}

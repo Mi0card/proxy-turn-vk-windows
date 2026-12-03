@@ -28,7 +28,60 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const AppVersion = "0.3.4"
+const AppVersion = "0.3.5"
+
+const (
+	defaultRawPort        = "56003"
+	defaultAccountPerHash = 8
+	minAccountPerHash     = 1
+	maxAccountPerHash     = 10
+)
+
+func normalizeConnMode(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), "raw") {
+		return "raw"
+	}
+	return "vpn"
+}
+
+func normalizeVKAuth(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), "anonymous") {
+		return "anonymous"
+	}
+	return "account"
+}
+
+func normalizeRawPort(port string) string {
+	n, err := strconv.Atoi(strings.TrimSpace(port))
+	if err != nil || n < 1 || n > 65535 {
+		return defaultRawPort
+	}
+	return strconv.Itoa(n)
+}
+
+func normalizeAccountPerHash(value string) string {
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || n < minAccountPerHash {
+		return strconv.Itoa(defaultAccountPerHash)
+	}
+	if n > maxAccountPerHash {
+		n = maxAccountPerHash
+	}
+	return strconv.Itoa(n)
+}
+
+// countVKHashes counts non-empty call links without importing go_client.
+func countVKHashes(raw string) int {
+	n := 0
+	for _, h := range strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '\n' || r == '\r' || r == ' ' || r == '\t'
+	}) {
+		if strings.TrimSpace(h) != "" {
+			n++
+		}
+	}
+	return n
+}
 
 // errTunnelAlreadyRunning — TunnelStart вызван, когда туннель уже идёт.
 const errTunnelAlreadyRunning = "already running"
@@ -46,6 +99,7 @@ type ConnProfile struct {
 	Listen      string `json:"listen"`
 	CaptchaMode string `json:"captcha_mode"`
 	ObfsMode    string `json:"obfs_mode"`
+	ConnMode    string `json:"conn_mode,omitempty"` // vpn | raw
 }
 
 type Config struct {
@@ -56,6 +110,16 @@ type Config struct {
 	Listen      string `json:"listen,omitempty"`
 	CaptchaMode string `json:"captcha_mode,omitempty"`
 	ObfsMode    string `json:"obfs_mode,omitempty"`
+	// ConnMode - транспорт активного профиля: vpn (WireGuard) или raw (raw-IP).
+	ConnMode string `json:"conn_mode,omitempty"`
+	// RawPort - порт raw-слушателя на VPS (-listen-raw), по умолчанию 56003.
+	RawPort string `json:"raw_port,omitempty"`
+	// VKAuth - режим авторизации VK: account (по умолчанию) или anonymous.
+	VKAuth string `json:"vk_auth,omitempty"`
+	// AccountPerHash - потоков на одну ссылку VK в режиме account (1..10).
+	AccountPerHash string `json:"account_per_hash,omitempty"`
+	// VKLoggedIn - только UI-подсказка; сессия VK живёт в WebView-профиле.
+	VKLoggedIn bool `json:"vk_logged_in,omitempty"`
 	// Fingerprint — сохранённый SSH host-key отпечаток VPS для деплоя
 	// (DeployGetFingerprint → DeployRun/UndeployRun, защита от MITM).
 	Fingerprint    string          `json:"fingerprint,omitempty"`
@@ -106,6 +170,8 @@ type WorkerStats struct {
 // tunnelParams хранит параметры запуска туннеля для автоперезапуска
 type tunnelParams struct {
 	vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode string
+	connMode, rawPort, vkAuth, accountPerHash                string
+	vkCredsFile                                              string
 }
 
 type App struct {
@@ -131,6 +197,8 @@ type App struct {
 	wgConfPath    string // путь к wg-turn.conf рядом с wdtt-client.exe
 	pingCtx       context.Context
 	pingCancel    context.CancelFunc
+	vkAuth        *vkAuthState
+	vkInitMu      sync.Mutex
 
 	// tunnelGen — поколение экземпляра туннельного процесса (под tunnelMu).
 	// Растёт при каждой смене экземпляра; асинхронные хвосты (readStream,
@@ -653,6 +721,10 @@ func (a *App) loadConfig() {
 	// перезапишут эти значения ниже.
 	a.cfg.AutoRestoreOnWake = true
 	a.cfg.AutoRestoreOnNetChange = true
+	a.cfg.ConnMode = "vpn"
+	a.cfg.RawPort = defaultRawPort
+	a.cfg.VKAuth = "account"
+	a.cfg.AccountPerHash = strconv.Itoa(defaultAccountPerHash)
 
 	data, err := os.ReadFile(a.configFile)
 	if err != nil {
@@ -661,6 +733,21 @@ func (a *App) loadConfig() {
 	a.cfgMu.Lock()
 	defer a.cfgMu.Unlock()
 	json.Unmarshal(data, &a.cfg)
+	a.cfg.ConnMode = normalizeConnMode(a.cfg.ConnMode)
+	if strings.TrimSpace(a.cfg.RawPort) == "" {
+		a.cfg.RawPort = defaultRawPort
+	} else {
+		a.cfg.RawPort = normalizeRawPort(a.cfg.RawPort)
+	}
+	a.cfg.VKAuth = normalizeVKAuth(a.cfg.VKAuth)
+	if strings.TrimSpace(a.cfg.AccountPerHash) == "" {
+		a.cfg.AccountPerHash = strconv.Itoa(defaultAccountPerHash)
+	} else {
+		a.cfg.AccountPerHash = normalizeAccountPerHash(a.cfg.AccountPerHash)
+	}
+	for i := range a.cfg.Profiles {
+		a.cfg.Profiles[i].ConnMode = normalizeConnMode(a.cfg.Profiles[i].ConnMode)
+	}
 	a.migrateLegacyProfileLocked()
 }
 
@@ -683,6 +770,7 @@ func (a *App) migrateLegacyProfileLocked() {
 		Listen:      a.cfg.Listen,
 		CaptchaMode: a.cfg.CaptchaMode,
 		ObfsMode:    a.cfg.ObfsMode,
+		ConnMode:    normalizeConnMode(a.cfg.ConnMode),
 	}
 	a.cfg.Profiles = []ConnProfile{p}
 	a.cfg.ActiveProfile = p.Name
@@ -730,6 +818,15 @@ func (a *App) SaveConfig(cfg Config) {
 	if cfg.ActiveProfile == "" {
 		cfg.ActiveProfile = a.cfg.ActiveProfile
 	}
+	cfg.ConnMode = normalizeConnMode(cfg.ConnMode)
+	cfg.RawPort = normalizeRawPort(cfg.RawPort)
+	cfg.VKAuth = normalizeVKAuth(cfg.VKAuth)
+	cfg.AccountPerHash = normalizeAccountPerHash(cfg.AccountPerHash)
+	// vk_logged_in is a UI hint written only by the backend; the frontend does
+	// not send it, so a normal SaveConfig must not clear it.
+	if !cfg.VKLoggedIn {
+		cfg.VKLoggedIn = a.cfg.VKLoggedIn
+	}
 	// Fingerprint (SSH host-key VPS) фронтенд не редактирует — сохраняем текущее,
 	// иначе каждое сохранение настроек стирало бы сохранённый отпечаток.
 	if cfg.Fingerprint == "" {
@@ -774,6 +871,7 @@ func (a *App) SaveProfile(p ConnProfile) {
 		return
 	}
 	p.Name = name
+	p.ConnMode = normalizeConnMode(p.ConnMode)
 	idx := -1
 	for i, pr := range a.cfg.Profiles {
 		if pr.Name == name {
@@ -1194,8 +1292,21 @@ func generateUUID() string {
 }
 
 func (a *App) TunnelStart(
-	vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode string,
+	vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode, connMode, rawPort, vkAuth, accountPerHash string,
 ) string {
+	connMode = normalizeConnMode(connMode)
+	rawPort = normalizeRawPort(rawPort)
+	vkAuth = normalizeVKAuth(vkAuth)
+	accountPerHash = normalizeAccountPerHash(accountPerHash)
+
+	// Account mode: fetch TURN credentials for all links up front. This avoids
+	// the engine's per-link VK_AUTH_REQUIRED race when several links start at
+	// once; runtime refresh still uses the stdin protocol.
+	credsFile := ""
+	if vkAuth == "account" {
+		credsFile = a.prepareVkCredsFile(vk)
+	}
+
 	a.tunnelMu.Lock()
 	defer a.tunnelMu.Unlock()
 
@@ -1204,7 +1315,8 @@ func (a *App) TunnelStart(
 	// клик не должен молча открывать дорогу фоновому восстановлению.
 	prev := a.stopRequested
 	a.stopRequested = false
-	msg := a.startTunnelLocked(vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode)
+	msg := a.startTunnelLocked(vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode,
+		connMode, rawPort, vkAuth, accountPerHash, credsFile)
 	if msg != "" {
 		a.stopRequested = prev
 	}
@@ -1214,13 +1326,16 @@ func (a *App) TunnelStart(
 // startTunnelLocked — тело запуска. Требует взятого tunnelMu: проверки и
 // спавн процесса выполняются в одной критической секции (см. startTunnelIfAllowed).
 func (a *App) startTunnelLocked(
-	vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode string,
+	vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode, connMode, rawPort, vkAuth, accountPerHash, vkCredsFile string,
 ) string {
 	if a.tunnelRunning {
 		return errTunnelAlreadyRunning
 	}
 	if _, err := os.Stat(a.clientExe); err != nil {
 		return "wdtt-client.exe не найден"
+	}
+	if hashes := vkHashList(vk); len(hashes) > 0 {
+		vk = strings.Join(hashes, ",")
 	}
 
 	// Запоминаем путь к wg-turn.conf — go_client создаст его рядом с собой
@@ -1236,18 +1351,50 @@ func (a *App) startTunnelLocked(
 		a.persistConfig()
 	}
 
+	connMode = normalizeConnMode(connMode)
+	rawPort = normalizeRawPort(rawPort)
+	vkAuth = normalizeVKAuth(vkAuth)
+	accountPerHash = normalizeAccountPerHash(accountPerHash)
+
+	peerAddr := srv
+	if connMode == "raw" {
+		var err error
+		peerAddr, err = rawPeerAddr(srv, rawPort)
+		if err != nil {
+			return "RAW: " + err.Error()
+		}
+	}
+
 	totalN, _ := strconv.Atoi(n)
+	if vkAuth == "account" {
+		perHash, _ := strconv.Atoi(accountPerHash)
+		hashes := countVKHashes(vk)
+		if hashes < 1 {
+			hashes = 1
+		}
+		totalN = perHash * hashes
+	}
 	a.totalWorkers = totalN
 	a.activeWorkers = 0
 
 	args := []string{
-		"-peer", srv,
+		"-peer", peerAddr,
 		"-vk", vk,
 		"-password", sec,
-		"-n", n,
+		"-n", strconv.Itoa(totalN),
 		"-listen", listen,
 		"-device-id", deviceID,
 		"-captcha-mode", captchaMode,
+		"-vk-auth", vkAuth,
+	}
+	if connMode == "raw" {
+		args = append(args, "-mode", "raw")
+	}
+	if vkAuth == "account" {
+		args = append(args, "-account-per-hash", accountPerHash)
+		if vkCredsFile != "" {
+			args = append(args, "-vk-creds-file", vkCredsFile)
+		}
 	}
 	if obfsMode != "" && obfsMode != "audio" {
 		args = append(args, "-obfs", obfsMode)
@@ -1271,6 +1418,7 @@ func (a *App) startTunnelLocked(
 	}
 
 	if err := cmd.Start(); err != nil {
+		a.removeVkCredsFile()
 		return err.Error()
 	}
 
@@ -1287,7 +1435,8 @@ func (a *App) startTunnelLocked(
 	a.pingCtx, a.pingCancel = context.WithCancel(context.Background())
 	go a.pingLoop(a.pingCtx, gen)
 	// Сохраняем параметры для автоперезапуска
-	a.lastTunnelParams = &tunnelParams{vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode}
+	a.lastTunnelParams = &tunnelParams{vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode,
+		connMode, rawPort, vkAuth, accountPerHash, vkCredsFile}
 	a.procStartedAt = time.Now().UnixMilli()
 	a.lastActiveAt = 0
 	a.floodCount = 0
@@ -1342,14 +1491,15 @@ func (a *App) startTunnelLocked(
 // запрещён, и только тогда стартует. started=false — гейт или поколение не
 // пустили; started=true с непустым msg — попытка была, но спавн не удался.
 func (a *App) startTunnelIfAllowed(gen uint64,
-	vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode string,
+	vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode, connMode, rawPort, vkAuth, accountPerHash, vkCredsFile string,
 ) (string, bool) {
 	a.tunnelMu.Lock()
 	defer a.tunnelMu.Unlock()
 	if a.tunnelGen != gen || a.tunnelRunning || a.stopRequested {
 		return "", false
 	}
-	return a.startTunnelLocked(vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode), true
+	return a.startTunnelLocked(vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode,
+		connMode, rawPort, vkAuth, accountPerHash, vkCredsFile), true
 }
 
 func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
@@ -1383,6 +1533,52 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 		}
 
 		ll := strings.ToLower(line)
+
+		// RAW: go_client сообщает выданный сервером адрес/DNS/MTU и реальный
+		// локальный UDP-порт. Поднимаем userspace netstack и перекачиваем
+		// сырые IP-пакеты в движок (без WireGuard и без прав администратора).
+		if strings.HasPrefix(line, "RAWCONF:") {
+			cfg, err := parseRawConfigLine(line)
+			if err != nil {
+				a.log("   [RAW] "+err.Error(), "warn")
+				continue
+			}
+			dns := ParseDNSOverride(a.getCfg().DNS)
+			a.log(fmt.Sprintf("   [RAW] ip=%s mtu=%d udp=%s", cfg.IP, cfg.MTU, cfg.Listen), "info")
+			go func() {
+				err := StartRawTunnel(cfg, dns, gen)
+				if errors.Is(err, errWGTunnelStale) {
+					return
+				}
+				if err != nil {
+					a.log("   [RAW] ошибка netstack: "+err.Error(), "warn")
+					return
+				}
+				a.log("   [RAW] userspace netstack готов - трафик идёт через raw-IP.", "success")
+			}()
+			continue
+		}
+
+		// VK отключил анонимный вход: движок уже не сможет подключиться без
+		// аккаунта. Останавливаемся и предлагаем пользователю войти в VK.
+		if strings.HasPrefix(line, "VK_ANON_DISABLED|") {
+			a.withTunnelGen(gen, func() { a.stopRequested = true })
+			a.log("   VK отключил анонимный вход в звонки — нужен вход через аккаунт VK.", "error")
+			if a.ctx != nil && a.tunnelGenCurrent(gen) {
+				runtime.EventsEmit(a.ctx, "vk:anon-disabled", nil)
+			}
+			go a.TunnelStop()
+			continue
+		}
+
+		// Движок просит TURN-креды для конкретной ссылки (account mode).
+		if strings.HasPrefix(line, "VK_AUTH_REQUIRED|") {
+			hash := strings.TrimSpace(strings.TrimPrefix(line, "VK_AUTH_REQUIRED|"))
+			if hash != "" {
+				go a.handleVkAuthRequired(gen, hash)
+			}
+			continue
+		}
 
 		// Блок WireGuard конфига — копим строки рамки, сбрасываем по нижней.
 		// Рамка ╔…║…╚ украшательская; убираем её: логируем чистые строки конфига.
@@ -1998,6 +2194,8 @@ func (a *App) restartTunnel(gen uint64) {
 	if params == nil {
 		return
 	}
+	paramsCopy := *params
+	params = &paramsCopy
 
 	a.log("↺ Перезапуск туннеля...", "warn")
 	if proc != nil && proc.Process != nil {
@@ -2030,11 +2228,15 @@ func (a *App) restartTunnel(gen uint64) {
 	startGen := a.tunnelGen
 	a.tunnelMu.Unlock()
 	stopTunnelResources(pc, ws)
+	if params.vkAuth == "account" {
+		params.vkCredsFile = a.prepareVkCredsFile(params.vk)
+	}
 
-	// Старт — только атомарно через гейт: если пользователь нажал Stop, пока
+	// Старт - только атомарно через гейт: если пользователь нажал Stop, пока
 	// мы ждали финализацию, stopRequested уже стоит и запуска не будет.
 	msg, started := a.startTunnelIfAllowed(startGen, params.vk, params.srv, params.sec,
-		params.n, params.listen, params.captchaMode, params.deviceID, params.obfsMode)
+		params.n, params.listen, params.captchaMode, params.deviceID, params.obfsMode,
+		params.connMode, params.rawPort, params.vkAuth, params.accountPerHash, params.vkCredsFile)
 	if started && msg != "" {
 		a.log("✗ Ошибка перезапуска: "+msg, "error")
 	}
@@ -2523,7 +2725,7 @@ func (a *App) DeployGetFingerprint(ip, port string) FingerprintResult {
 	return FingerprintResult{OK: true, Fingerprint: fp}
 }
 
-func (a *App) DeployRun(ip, port, user, pwd, wgPort, wdttPort, tunnelPwd, adminID, botToken, fingerprint string) {
+func (a *App) DeployRun(ip, port, user, pwd, wgPort, wdttPort, rawPort, tunnelPwd, adminID, botToken, fingerprint string) {
 	portN, _ := strconv.Atoi(port)
 	if portN == 0 {
 		portN = 22
@@ -2624,8 +2826,9 @@ func (a *App) DeployRun(ip, port, user, pwd, wgPort, wdttPort, tunnelPwd, adminI
 	// Валидация портов и аргументов — защита от инъекции в bash-команду.
 	wgP, ok1 := validPort(wgPort)
 	wdttP, ok2 := validPort(wdttPort)
-	sshP, ok3 := validPort(strconv.Itoa(portN))
-	if !ok1 || !ok2 || !ok3 {
+	rawP, ok3 := validPort(rawPort)
+	sshP, ok4 := validPort(strconv.Itoa(portN))
+	if !ok1 || !ok2 || !ok3 || !ok4 {
 		fail("некорректный порт (ожидается 1–65535)")
 		return
 	}
@@ -2650,8 +2853,8 @@ func (a *App) DeployRun(ip, port, user, pwd, wgPort, wdttPort, tunnelPwd, adminI
 	wdttArgs := strings.Join(wdttArgParts, " ")
 
 	deployCmd := fmt.Sprintf(
-		"chmod +x /tmp/wdtt-server /tmp/deploy.sh && WDTT_ARGS=%s WDTT_DTLS_PORT=%s WDTT_WG_PORT=%s WDTT_SSH_PORT=%s bash /tmp/deploy.sh 2>&1",
-		shellQuote(wdttArgs), wdttP, wgP, sshP,
+		"chmod +x /tmp/wdtt-server /tmp/deploy.sh && WDTT_ARGS=%s WDTT_DTLS_PORT=%s WDTT_WG_PORT=%s WDTT_RAW_PORT=%s WDTT_SSH_PORT=%s bash /tmp/deploy.sh 2>&1",
+		shellQuote(wdttArgs), wdttP, wgP, rawP, sshP,
 	)
 
 	runErr := sshExecStream(client, deployCmd, func(line string) {
@@ -2869,6 +3072,13 @@ type ImportResult struct {
 // файла), и мигрирует легаси-поля в профиль. Вызывается с взятым cfgMu.
 func (a *App) applyImportedConfigLocked(imported Config) {
 	imported.DeviceID = a.cfg.DeviceID
+	imported.ConnMode = normalizeConnMode(imported.ConnMode)
+	imported.RawPort = normalizeRawPort(imported.RawPort)
+	imported.VKAuth = normalizeVKAuth(imported.VKAuth)
+	imported.AccountPerHash = normalizeAccountPerHash(imported.AccountPerHash)
+	for i := range imported.Profiles {
+		imported.Profiles[i].ConnMode = normalizeConnMode(imported.Profiles[i].ConnMode)
+	}
 	a.cfg = imported
 	// Легаси-конфиг (поля vk/srv/sec без profiles) мигрируем в профиль сразу,
 	// иначе список профилей появился бы только после перезапуска.
