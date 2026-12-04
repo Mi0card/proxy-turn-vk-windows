@@ -8,7 +8,8 @@ Active: none. S28: engine synced to upstream v1.4.6 (account auth, VK_ANON_DISAB
         go_client -mode raw); VK account login/API join/TURN injection added (default account);
         deploy passes WDTT_RAW_PORT; build.ps1 full build green. VK login starts at m.vk.ru/login
         with OAuth fallback (no reload loop); VK call generation (calls.start, explicit count),
-        getCallPreview liveness and the replace-ended-calls UI are in. All changes uncommitted.
+        getCallPreview liveness and the replace-ended-calls UI are in; UI help/deploy text audited and
+        config/export-import tests cover all new fields. All changes uncommitted.
 Next: (1) live Windows smoke test with a VK account: login -> generate calls -> connect -> replace
       an ended call, and RAW against a VPS redeployed with -listen-raw;
       (2) commit the diff and trigger/review the upstream v1.4.6 sync PR;

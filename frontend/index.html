@@ -78,7 +78,7 @@
         </button>
         <div class="header-title-wrap">
           <h1 class="header-title" id="header-title">Подключение</h1>
-          <span class="header-subtitle" id="header-subtitle">Настройка туннеля WireGuard over VK TURN</span>
+          <span class="header-subtitle" id="header-subtitle">Туннель WireGuard или RAW over VK TURN</span>
         </div>
       </div>
       <div class="header-right">
@@ -131,7 +131,7 @@
           </div>
           <div class="fields">
             <div class="field-row">
-              <label>VK хеш <span class="flag">(-vk)</span></label>
+              <label>VK звонки (хеши) <span class="flag">(-vk)</span></label>
               <div class="field-inp">
                 <div id="vk-list" class="vk-list">
                 <div class="vk-hash-row">
@@ -180,8 +180,8 @@
             <div class="field-row">
               <label>Потоков <span class="flag">(-n)</span></label>
               <div class="field-inp">
-                <input id="n-workers" type="number" class="inp inp-sm" value="9" min="1" max="108">
-                <span class="hint">кратно 9, макс 108</span>
+                <input id="n-workers" type="number" class="inp inp-sm" value="9" min="1" max="162">
+                <span id="n-workers-hint" class="hint">кратно 9, макс 162</span>
               </div>
             </div>
             <div class="field-row">
@@ -212,7 +212,7 @@
             </div>
             <div class="field-row">
               <label>VK авторизация</label>
-              <select id="vk-auth" class="sel" onchange="updateVkGenControls()">
+              <select id="vk-auth" class="sel" onchange="updateVkGenControls();updateWorkersHint()">
                 <option value="account">Аккаунт VK</option>
                 <option value="anonymous">Анонимно (устарело)</option>
               </select>
@@ -488,7 +488,7 @@
                 <span class="btn-label">Удалить</span>
               </button>
             </div>
-            <p class="hint hint--spaced">Скачивает wdtt-server из amurcanov/releases и запускает на VPS через systemd.</p>
+            <p class="hint hint--spaced">Разворачивает встроенный wdtt-server на VPS через SSH и systemd — без скачивания из интернета.</p>
 
             <details class="advanced-block">
               <summary>Расширенные настройки сервера</summary>

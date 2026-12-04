@@ -18,7 +18,7 @@ windows; VK account TURN credentials are fetched with the VK API and injected th
   Desktop RAW also uses userspace netstack + local UDP, never a TUN driver.
 - System proxy settings must auto-restore on app close/crash (WinINET HKCU) — defer/recover is load-bearing.
 - `go_client/` and `server_src/` are auto-synced: NEVER edit locally; bugs there are upstream fixes
-  (amurcanov/proxy-turn-vk-android), not local patches.
+  (SpaceNeuroX/proxy-turn-vk-android), not local patches.
 - Frontend stays vanilla JS/HTML/CSS — no bundlers/frameworks without an explicit request.
 - Educational project; no production guarantees. License GPL-3.0 — check compat before adding deps.
 - macOS system proxy IS supported (syscall_darwin.go, networksetup web/secure proxy for all services);

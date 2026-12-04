@@ -3103,6 +3103,8 @@ func (a *App) applyImportedConfigLocked(imported Config) {
 	imported.RawPort = normalizeRawPort(imported.RawPort)
 	imported.VKAuth = normalizeVKAuth(imported.VKAuth)
 	imported.AccountPerHash = normalizeAccountPerHash(imported.AccountPerHash)
+	// The VK session cookie is not part of the export; never import the UI hint.
+	imported.VKLoggedIn = false
 	for i := range imported.Profiles {
 		imported.Profiles[i].ConnMode = normalizeConnMode(imported.Profiles[i].ConnMode)
 	}

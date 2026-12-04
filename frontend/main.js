@@ -203,6 +203,7 @@ window.addEventListener('load', async () => {
 
   refreshVkStatus();
   updateVkGenControls();
+  updateWorkersHint();
 
   // Восстанавливаем состояние кнопок прокси (если прокси уже запущен).
   try {
@@ -2037,6 +2038,17 @@ function vkHashArray() {
   return getVkHashes().split(',').map(h => h.trim()).filter(Boolean);
 }
 
+function updateWorkersHint() {
+  const inp = document.getElementById('n-workers');
+  const hint = document.getElementById('n-workers-hint');
+  if (!inp || !hint) return;
+  const account = (document.getElementById('vk-auth')?.value || DEFAULTS.vkAuth) === 'account';
+  inp.disabled = account;
+  hint.textContent = account
+    ? 'в аккаунте: 1–10 на ссылку, считается автоматически'
+    : 'для анонимного режима: кратно 9, макс 162';
+}
+
 function updateVkGenControls() {
   const btn = document.getElementById('btn-vk-gen');
   const inp = document.getElementById('vk-gen-count');
@@ -2255,7 +2267,8 @@ function escAttr(s) {
 // ── Help text ─────────────────────────────────────────────────────────────────
 function helpText(ver) {
   return `WinDTT  v${ver}
-WireGuard over VK TURN — туннель через звонки VK
+WireGuard / RAW over VK TURN — туннель через звонки VK
+  Аккаунт VK: вход в отдельном окне; звонки можно создать кнопкой «Создать звонки VK».
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ПОДКЛЮЧЕНИЕ
@@ -2264,8 +2277,9 @@ WireGuard over VK TURN — туннель через звонки VK
      · qwdtt://config?… — импортирует готовый профиль подключения.
      Либо заполните вручную: VK хеш, VPS адрес (IP:PORT), Secret.
   2. Нажмите «▶ Подключить».
-  3. Конфиг WireGuard появится на вкладке WireGuard —
-     скопируйте его в WireGuard клиент.
+  3. В режиме «Аккаунт VK» при необходимости войдите в VK и создайте звонки.
+  4. Нажмите «Подключить». Для SOCKS5/HTTP/системного прокси используйте вкладку «Прокси».
+     WireGuard-конфиг на одноимённой вкладке нужен только для внешнего клиента.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ПРОКСИ (SOCKS5 + HTTP)
@@ -2309,7 +2323,7 @@ WireGuard over VK TURN — туннель через звонки VK
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 DEPLOY
   Устанавливает wdtt-server на ваш VPS.
-  Требуется: SSH доступ root, Ubuntu/Debian.
+  Требуется: SSH доступ root; Debian/Ubuntu, CentOS/RHEL/Fedora/AlmaLinux/Rocky, Arch.
   
   Пароль туннеля — обязателен, запомните его.
   Этот же пароль вводится в поле Secret
@@ -2319,7 +2333,7 @@ DEPLOY
 WIREGUARD
   Конфиг загружается автоматически при подключении.
   Кнопки: Открыть · Копировать · Скачать .conf.
-  Используйте с официальным WireGuard клиентом.
+  Это экспорт для внешнего WireGuard-клиента; встроенный VPN/RAW работает без него.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ШАПКА
