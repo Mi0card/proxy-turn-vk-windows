@@ -14,13 +14,15 @@
 ## Open (newest first - scan this section only)
 - I26 2026-12-03 P3 [macos] VK account login and desktop RAW are build-only on this Windows host;
   the WKWebView login window and macOS raw netstack path need a real-Mac run check (ref D27/D28).
-- I25 2026-12-03 P3 [vk] account mode does not yet implement upstream 1.4.6's VkCallLiveness /
-  automatic hash generation; ended call links are skipped only when the API join fails, and the
-  worker budget may include them (ref upstream 56a8e5b).
 - I24 2026-12-03 P2 [raw] RAW needs a VPS redeployed with -listen-raw; existing servers fail until
   the deploy flow is rerun or the operator adds the flag/port manually (D27).
 
 ## Closed (append-only history; grep it, never load it wholesale)
+- I25 2026-12-03 P3 [vk] account mode did not implement upstream 1.4.6's VkCallLiveness / automatic
+  hash generation; ended links were skipped only when the API join failed. -> closed 2026-12-04 S28:
+  added `calls.start` generation (explicit count, 3 s spacing, error_code=10 retries), ended-call
+  detection via `messages.getCallPreview`, live-only engine start, and the replace-ended-calls UI.
+  (D28, vk_auth.go, frontend/main.js.)
 - I23 2026-12-02 P2 [recovery] manual Stop could be defeated: `restartAfterExit` checked the gate
   under `tunnelMu`, released it, then called `TunnelStart` (which cleared the gate); `TunnelStop`
   captured the old proc and killed it after a restart already spawned a new one → orphan process

@@ -149,6 +149,14 @@
                 </button>
               </div>
             </div>
+            <div class="field-row">
+              <label>Создать звонки VK</label>
+              <div class="field-inp">
+                <input id="vk-gen-count" type="number" class="inp inp-sm" value="1" min="1" max="10">
+                <button id="btn-vk-gen" class="btn btn-primary" onclick="generateVkHashes()">Создать</button>
+                <span id="vk-gen-hint" class="hint">до 10 ссылок</span>
+              </div>
+            </div>
             <div class="fields--grid">
             <div class="field-row">
               <label>VPS адрес:порт <span class="flag">(-peer)</span></label>
@@ -204,7 +212,7 @@
             </div>
             <div class="field-row">
               <label>VK авторизация</label>
-              <select id="vk-auth" class="sel">
+              <select id="vk-auth" class="sel" onchange="updateVkGenControls()">
                 <option value="account">Аккаунт VK</option>
                 <option value="anonymous">Анонимно (устарело)</option>
               </select>
@@ -259,6 +267,15 @@
             <button id="btn-vk-login" class="btn btn-primary" onclick="vkLogin()" aria-label="Войти в VK">Войти в VK</button>
           </div>
           <div class="hint">Пароль вводится только в окне VK; приложение его не сохраняет. Сессия хранится в WebView.</div>
+        </div>
+
+        <div id="vk-ended-card" class="card card--mt" style="display:none">
+          <div class="card-title">Завершённые звонки VK</div>
+          <div id="vk-ended-text" class="hint"></div>
+          <div class="row-flex" style="margin-top:8px">
+            <button id="btn-vk-replace" class="btn btn-primary" onclick="replaceEndedVkHashes()">Заменить звонки</button>
+            <button class="btn" onclick="dismissEndedVkHashes()">Скрыть</button>
+          </div>
         </div>
       </section>
 

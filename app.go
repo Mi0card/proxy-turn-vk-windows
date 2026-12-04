@@ -28,7 +28,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const AppVersion = "0.3.5"
+const AppVersion = "0.3.6"
 
 const (
 	defaultRawPort        = "56003"
@@ -1304,7 +1304,15 @@ func (a *App) TunnelStart(
 	// once; runtime refresh still uses the stdin protocol.
 	credsFile := ""
 	if vkAuth == "account" {
-		credsFile = a.prepareVkCredsFile(vk)
+		prep, prepErr := a.prepareVkCreds(vk)
+		a.emitVkEnded(prep.Ended)
+		if prepErr != nil {
+			return "VK: " + prepErr.Error()
+		}
+		credsFile = prep.File
+		if len(prep.Live) > 0 {
+			vk = strings.Join(prep.Live, ",")
+		}
 	}
 
 	a.tunnelMu.Lock()
@@ -1321,6 +1329,16 @@ func (a *App) TunnelStart(
 		a.stopRequested = prev
 	}
 	return msg
+}
+
+func (a *App) emitVkEnded(hashes []string) {
+	if a.ctx == nil {
+		return
+	}
+	if hashes == nil {
+		hashes = []string{}
+	}
+	runtime.EventsEmit(a.ctx, "vk:ended", hashes)
 }
 
 // startTunnelLocked — тело запуска. Требует взятого tunnelMu: проверки и
@@ -2229,7 +2247,16 @@ func (a *App) restartTunnel(gen uint64) {
 	a.tunnelMu.Unlock()
 	stopTunnelResources(pc, ws)
 	if params.vkAuth == "account" {
-		params.vkCredsFile = a.prepareVkCredsFile(params.vk)
+		prep, prepErr := a.prepareVkCreds(params.vk)
+		a.emitVkEnded(prep.Ended)
+		if prepErr != nil {
+			a.log("✗ VK: "+prepErr.Error(), "error")
+			return
+		}
+		params.vkCredsFile = prep.File
+		if len(prep.Live) > 0 {
+			params.vk = strings.Join(prep.Live, ",")
+		}
 	}
 
 	// Старт - только атомарно через гейт: если пользователь нажал Stop, пока

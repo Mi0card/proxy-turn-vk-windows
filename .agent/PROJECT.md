@@ -31,11 +31,13 @@ windows; VK account TURN credentials are fetched with the VK API and injected th
 - RAW - no-WireGuard mode: raw IPv4 packets over the same TURN/obfs path; server needs `-listen-raw`.
 - VK account mode - default auth since 2026-12: VK web login -> web_token -> API join -> TURN creds
   injected into the engine (`VK_AUTH_REQUIRED`/`TURN_CREDS`); anonymous calls are disabled by VK.
+  It also owns call lifecycle: `calls.start` generation, `messages.getCallPreview` liveness, and
+  replace-ended-calls UI; the engine receives only live links.
 - netstack - gvisor userspace TCP/IP stack; lets proxies run without OS admin/privileges.
 - WinINET — Windows internet settings store (registry HKCU) that browsers/Office honor.
 - ruleset — routing rule set: `domain:`, `domain-suffix:`, `keyword:`, `regex:`, `cidr:`, `ip:` and
   `ruleset:geosite-<g>`/`geoip-<g>` from v2ray protobuf dat files; policies block/direct/proxy, first match wins.
-- AppVersion - version const in app.go (`0.3.5`); bumping it triggers the CI build.
+- AppVersion - version const in app.go (`0.3.6`); bumping it triggers the CI build.
 - CaptchaMode / ObfsMode — per-profile tunnel options surfaced in the UI and passed to the engine.
 
 ## Landmines (cross-cutting gotchas, ≤15; area-specific ones belong in .agent/areas/)

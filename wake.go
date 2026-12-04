@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os/exec"
+	"strings"
 	"time"
 )
 
@@ -194,7 +195,16 @@ func (a *App) restartAfterExit(reason string, invalidGen uint64) bool {
 	paramsCopy := *params
 	params = &paramsCopy
 	if params.vkAuth == "account" {
-		params.vkCredsFile = a.prepareVkCredsFile(params.vk)
+		prep, prepErr := a.prepareVkCreds(params.vk)
+		a.emitVkEnded(prep.Ended)
+		if prepErr != nil {
+			a.log("✗ VK: "+prepErr.Error(), "error")
+			return false
+		}
+		params.vkCredsFile = prep.File
+		if len(prep.Live) > 0 {
+			params.vk = strings.Join(prep.Live, ",")
+		}
 	}
 	now := time.Now().UnixMilli()
 	if shouldHaltRestarts(attempts, maxRestartAttempts, lastActiveAt, now, int64(restartStaleWindow/time.Millisecond)) {

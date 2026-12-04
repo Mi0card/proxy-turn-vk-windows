@@ -3,6 +3,10 @@
 # Cap 50 active lines; maintain.md moves superseded/expired ones to the Archive section.
 # Format: `D<n> <YYYY-MM-DD> [scope] decision — why. (Supersedes D<m>.)`
 
+- D29 2026-12-04 [vk] account mode owns VK call lifecycle too: `calls.start` generation (explicit
+  count 1..10, 3 s spacing, retry only error_code=10 / Internal server error), `messages.getCallPreview`
+  liveness, live-only engine start, and replace-ended-calls UI. Ended links stay in the profile so
+  the user can replace them; the engine only receives live ones. (S28, upstream 56a8e5b.)
 - D28 2026-12-03 [api] VK account is the default auth mode: native WebView login -> web_token ->
   messages.getCallToken -> OK auth.anonymLogin -> vchat.joinConversationByLink; creds are written to
   `vk-creds.json` for startup and refreshed through `VK_AUTH_REQUIRED`/`TURN_CREDS` stdin. Anonymous

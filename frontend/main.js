@@ -19,6 +19,7 @@ const state = {
   connProfiles:   [],   // [{name, vk, srv, sec, n, listen, captcha_mode, obfs_mode}]
   activeProfile:  '',
   loadedProfile:  null, // профиль, поля которого сейчас в форме (снимок для dirty-проверки)
+  endedVkHashes:  [],   // завершённые звонки, для которых предлагаем замену
 };
 
 // Потолки логов: DOM-узлы дороги в отрисовке (особенно без GPU), а массивы
@@ -164,6 +165,7 @@ window.addEventListener('load', async () => {
   window.runtime.EventsOn('deploy:log', onDeployLog);
   window.runtime.EventsOn('tunnel:wgconfig', onWgConfig);
   window.runtime.EventsOn('vk:anon-disabled', onVkAnonDisabled);
+  window.runtime.EventsOn('vk:ended', onVkEnded);
   window.runtime.EventsOn('sysproxy:status', onSysProxyStatus);
   window.runtime.EventsOn('ruleset:progress', onRulesetProgress);
   window.runtime.EventsOn('window:visibility', onWindowVisibility);
@@ -200,6 +202,7 @@ window.addEventListener('load', async () => {
   } catch (e) { console.error('initProfiles:', e); }
 
   refreshVkStatus();
+  updateVkGenControls();
 
   // Восстанавливаем состояние кнопок прокси (если прокси уже запущен).
   try {
@@ -1962,6 +1965,10 @@ function toggleTheme() {
 
 function addVkHash() {
   const list = document.getElementById('vk-list');
+  if (document.querySelectorAll('.vk-hash').length >= 10) {
+    showToast('VK принимает не больше 10 звонков', 'warn');
+    return;
+  }
   const row = document.createElement('div');
   row.className = 'vk-hash-row';
   row.innerHTML = `
@@ -1971,12 +1978,14 @@ function addVkHash() {
   `;
   list.appendChild(row);
   updateRemoveButtons();
+  updateVkGenControls();
   row.querySelector('.vk-hash').focus();
 }
 
 function removeVkHash(btn) {
   btn.closest('.vk-hash-row').remove();
   updateRemoveButtons();
+  updateVkGenControls();
 }
 
 function pasteVkHash(btn) {
@@ -1998,7 +2007,7 @@ function getVkHashes() {
 }
 
 function setVkHashes(hashStr) {
-  const hashes = (hashStr || '').split(',').map(h => h.trim()).filter(Boolean);
+  const hashes = (hashStr || '').split(',').map(h => h.trim()).filter(Boolean).slice(0, 10);
   const list = document.getElementById('vk-list');
   if (!list) return;
   list.innerHTML = '';
@@ -2021,6 +2030,164 @@ function setVkHashes(hashStr) {
     list.appendChild(row);
   });
   updateRemoveButtons();
+  updateVkGenControls();
+}
+
+function vkHashArray() {
+  return getVkHashes().split(',').map(h => h.trim()).filter(Boolean);
+}
+
+function updateVkGenControls() {
+  const btn = document.getElementById('btn-vk-gen');
+  const inp = document.getElementById('vk-gen-count');
+  const hint = document.getElementById('vk-gen-hint');
+  if (!btn || !inp || !hint) return;
+  const free = Math.max(0, 10 - vkHashArray().length);
+  const account = (document.getElementById('vk-auth')?.value || DEFAULTS.vkAuth) === 'account';
+  const max = Math.max(1, free);
+  inp.max = String(max);
+  let n = parseInt(inp.value, 10);
+  if (!Number.isFinite(n) || n < 1) n = 1;
+  if (n > max) n = max;
+  inp.value = String(n);
+  inp.disabled = free <= 0 || !account;
+  btn.disabled = free <= 0 || !account;
+  hint.textContent = !account
+    ? 'нужен режим «Аккаунт VK»'
+    : (free > 0 ? `свободно ${free} из 10` : 'лимит 10 ссылок');
+}
+
+async function persistActiveProfile() {
+  const sel = document.getElementById('conn-profile');
+  const name = sel ? sel.value : '';
+  if (name) {
+    const p = collectProfile();
+    p.name = name;
+    await window.go.main.App.SaveProfile(p);
+    const idx = state.connProfiles.findIndex(x => x.name === name);
+    if (idx >= 0) state.connProfiles[idx] = p;
+    else state.connProfiles.push(p);
+    setLoadedProfile(p);
+  }
+  await saveConfig();
+}
+
+async function generateVkHashes(countOverride) {
+  const vkAuth = document.getElementById('vk-auth')?.value || DEFAULTS.vkAuth;
+  if (vkAuth !== 'account') {
+    showToast('Создание звонков доступно только в режиме «Аккаунт VK»', 'warn');
+    return;
+  }
+  const free = Math.max(0, 10 - vkHashArray().length);
+  if (free <= 0) {
+    showToast('Уже 10 звонков — лимит VK', 'warn');
+    return;
+  }
+  const inp = document.getElementById('vk-gen-count');
+  let count = Number.isFinite(Number(countOverride)) ? Number(countOverride) : parseInt(inp.value, 10);
+  if (!Number.isFinite(count) || count < 1) count = 1;
+  if (count > free) count = free;
+  if (count > 10) count = 10;
+
+  await saveConfig();
+  const loginErr = await window.go.main.App.VkEnsureLogin();
+  if (loginErr) {
+    log('VK: ' + loginErr, 'error');
+    showToast('Вход в VK не выполнен: ' + loginErr);
+    return;
+  }
+
+  const btn = document.getElementById('btn-vk-gen') || document.getElementById('btn-vk-replace');
+  setBusy(btn, true, 'Создание...');
+  try {
+    log(`VK: создаю звонков — ${count}`, 'info');
+    const r = await window.go.main.App.VkGenerateHashes(count);
+    if (!r || !r.ok) {
+      const msg = r && r.error ? r.error : 'не удалось создать звонки VK';
+      log('VK: ' + msg, 'error');
+      showToast('VK: ' + msg);
+      return;
+    }
+    const hashes = Array.isArray(r.hashes) ? r.hashes : [];
+    if (hashes.length) {
+      setVkHashes([...vkHashArray(), ...hashes].slice(0, 10).join(','));
+      await persistActiveProfile();
+      log(`VK: создано звонков — ${hashes.length}`, 'success');
+      showToast(`Создано звонков VK: ${hashes.length}`, 'success');
+    }
+    if (r.warning) {
+      log('VK: ' + r.warning, 'warn');
+      showToast(r.warning, 'warn');
+    }
+  } catch (e) {
+    log('VK: ' + e, 'error');
+    showToast('VK: ' + e);
+  } finally {
+    setBusy(btn, false);
+    updateVkGenControls();
+  }
+}
+
+function onVkEnded(hashes) {
+  state.endedVkHashes = Array.isArray(hashes) ? hashes.filter(Boolean) : [];
+  const card = document.getElementById('vk-ended-card');
+  const text = document.getElementById('vk-ended-text');
+  if (!card || !text) return;
+  if (!state.endedVkHashes.length) {
+    card.style.display = 'none';
+    text.textContent = '';
+    return;
+  }
+  const n = state.endedVkHashes.length;
+  text.textContent = `Завершено ${n} ${n === 1 ? 'звонок' : (n < 5 ? 'звонка' : 'звонков')}. Создать новые вместо них?`;
+  card.style.display = '';
+}
+
+function dismissEndedVkHashes() {
+  state.endedVkHashes = [];
+  const card = document.getElementById('vk-ended-card');
+  if (card) card.style.display = 'none';
+}
+
+async function replaceEndedVkHashes() {
+  const dead = state.endedVkHashes.slice();
+  if (!dead.length) return;
+  await saveConfig();
+  const count = Math.min(dead.length, 10);
+  const prev = await window.go.main.App.VkGenerateHashes(count);
+  if (!prev || !prev.ok || !Array.isArray(prev.hashes) || !prev.hashes.length) {
+    const msg = prev && prev.error ? prev.error : 'не удалось создать замену';
+    log('VK: ' + msg, 'error');
+    showToast('VK: ' + msg);
+    return;
+  }
+  const fresh = prev.hashes.slice();
+  const list = vkHashArray();
+  for (const h of dead) {
+    const idx = list.indexOf(h);
+    const next = fresh.shift();
+    if (idx >= 0) {
+      if (next) list[idx] = next;
+      else list.splice(idx, 1);
+    } else if (next) {
+      list.push(next);
+    }
+  }
+  for (const h of fresh) if (list.length < 10) list.push(h);
+  setVkHashes(list.slice(0, 10).join(','));
+  await persistActiveProfile();
+  dismissEndedVkHashes();
+  if (prev.warning) {
+    log('VK: ' + prev.warning, 'warn');
+    showToast(prev.warning, 'warn');
+  }
+  log(`VK: заменено звонков — ${prev.hashes.length}`, 'success');
+  if (state.tunnelRunning) {
+    showToast('Новые звонки применятся со следующего подключения', 'warn');
+  } else {
+    showToast('Звонки заменены — подключаюсь', 'success');
+    connect();
+  }
 }
 
 // ── Deploy лог ───────────────────────────────────────────────────────────────

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -64,6 +65,54 @@ func TestStripVKCallLink(t *testing.T) {
 		if got := stripVKCallLink(c.in); got != c.want {
 			t.Errorf("stripVKCallLink(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+func TestVKCallHashFromStartResponse(t *testing.T) {
+	hash, err := vkCallHashFromStartResponse(map[string]interface{}{
+		"response": map[string]interface{}{"join_link": "https://vk.com/call/join/abcdefghijklmnop"},
+	})
+	if err != nil || hash != "abcdefghijklmnop" {
+		t.Fatalf("hash=%q err=%v", hash, err)
+	}
+	if _, err := vkCallHashFromStartResponse(map[string]interface{}{
+		"response": map[string]interface{}{"join_link": "https://vk.com/call/join/short"},
+	}); err == nil {
+		t.Fatal("short join link accepted")
+	}
+	if _, err := vkCallHashFromStartResponse(map[string]interface{}{
+		"error": map[string]interface{}{"error_code": 10, "error_msg": "Internal server error"},
+	}); err == nil {
+		t.Fatal("API error accepted")
+	}
+}
+
+func TestClassifyVkCallPreview(t *testing.T) {
+	cases := []struct {
+		resp map[string]interface{}
+		err  error
+		want vkCallState
+	}{
+		{map[string]interface{}{"response": map[string]interface{}{}}, nil, vkCallAlive},
+		{map[string]interface{}{"error": map[string]interface{}{"error_code": 951, "error_msg": "not found"}}, nil, vkCallEnded},
+		{map[string]interface{}{"error": map[string]interface{}{"error_code": 9005, "error_msg": "ended"}}, nil, vkCallEnded},
+		{map[string]interface{}{"error": map[string]interface{}{"error_code": 5, "error_msg": "auth"}}, nil, vkCallUnknown},
+		{map[string]interface{}{"error": map[string]interface{}{"error_code": 1, "error_msg": "finished"}}, nil, vkCallEnded},
+		{nil, errors.New("network"), vkCallUnknown},
+	}
+	for _, c := range cases {
+		if got := classifyVkCallPreview(c.resp, c.err); got != c.want {
+			t.Errorf("classifyVkCallPreview(%v,%v)=%v, want %v", c.resp, c.err, got, c.want)
+		}
+	}
+}
+
+func TestVKInternalServerError(t *testing.T) {
+	if !vkInternalServerError(errors.New("calls.start: 10 Internal server error")) {
+		t.Fatal("internal error not detected")
+	}
+	if vkInternalServerError(errors.New("calls.start: 5 auth")) {
+		t.Fatal("auth error treated as retryable")
 	}
 }
 

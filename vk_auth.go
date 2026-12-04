@@ -49,6 +49,27 @@ type vkTurnCredsPayload struct {
 	URLs []string `json:"urls"`
 }
 
+type vkCallState int
+
+const (
+	vkCallUnknown vkCallState = iota
+	vkCallAlive
+	vkCallEnded
+)
+
+type vkCredsPrep struct {
+	File  string
+	Live  []string
+	Ended []string
+}
+
+type VkGenerateResult struct {
+	OK      bool     `json:"ok"`
+	Hashes  []string `json:"hashes"`
+	Error   string   `json:"error,omitempty"`
+	Warning string   `json:"warning,omitempty"`
+}
+
 func newVkAuthState(baseDir string) *vkAuthState {
 	return &vkAuthState{
 		baseDir:  baseDir,
@@ -149,17 +170,23 @@ type vkCredsFilePayload struct {
 	Hashes map[string]vkTurnCredsPayload `json:"hashes"`
 }
 
-// prepareVkCredsFile fetches TURN credentials for every call link and writes
-// the file understood by go_client's -vk-creds-file. Links that fail are
-// skipped; the runtime VK_AUTH_REQUIRED path will retry them.
-func (a *App) prepareVkCredsFile(rawHashes string) string {
+// prepareVkCreds fetches TURN credentials for every call link and separates
+// confirmed-ended calls from live ones. Live links get a creds file for
+// go_client; transient failures stay in Live and are retried at runtime.
+func (a *App) prepareVkCreds(rawHashes string) (vkCredsPrep, error) {
 	hashes := vkHashList(rawHashes)
+	prep := vkCredsPrep{}
 	if len(hashes) == 0 {
-		return ""
+		return prep, nil
+	}
+	token, tokenErr := a.ensureVkToken(context.Background())
+	if tokenErr != nil {
+		return prep, tokenErr
 	}
 	type result struct {
 		hash  string
 		creds vkTurnCreds
+		state vkCallState
 		err   error
 	}
 	results := make(chan result, len(hashes))
@@ -173,38 +200,77 @@ func (a *App) prepareVkCredsFile(rawHashes string) string {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			creds, err := a.fetchVkTurnCreds(context.Background(), h)
-			results <- result{hash: h, creds: creds, err: err}
+			if err == nil {
+				results <- result{hash: h, creds: creds, state: vkCallAlive}
+				return
+			}
+			state := a.vkCheckCall(context.Background(), token, h)
+			if state == vkCallAlive {
+				// One immediate retry for a transient join/API failure.
+				creds, retryErr := a.fetchVkTurnCreds(context.Background(), h)
+				if retryErr == nil {
+					results <- result{hash: h, creds: creds, state: vkCallAlive}
+					return
+				}
+				err = retryErr
+			}
+			results <- result{hash: h, state: state, err: err}
 		}()
 	}
 	wg.Wait()
 	close(results)
 
-	payload := vkCredsFilePayload{Hashes: make(map[string]vkTurnCredsPayload)}
+	byHash := make(map[string]result, len(hashes))
 	for r := range results {
+		byHash[r.hash] = r
+	}
+	payload := vkCredsFilePayload{Hashes: make(map[string]vkTurnCredsPayload)}
+	firstErr := error(nil)
+	for _, h := range hashes {
+		r, ok := byHash[h]
+		if !ok {
+			continue
+		}
+		if r.state == vkCallEnded {
+			prep.Ended = append(prep.Ended, h)
+			continue
+		}
+		prep.Live = append(prep.Live, h)
 		if r.err != nil {
+			if firstErr == nil {
+				firstErr = r.err
+			}
 			a.log("   [VK Auth] "+shortVKHash(r.hash)+": "+r.err.Error(), "warn")
 			continue
 		}
-		payload.Hashes[r.hash] = vkTurnCredsPayload{User: r.creds.User, Pass: r.creds.Pass, URLs: r.creds.URLs}
+		payload.Hashes[h] = vkTurnCredsPayload{User: r.creds.User, Pass: r.creds.Pass, URLs: r.creds.URLs}
+	}
+	if len(prep.Ended) > 0 {
+		a.log(fmt.Sprintf("   [VK] завершённых звонков: %d", len(prep.Ended)), "warn")
+	}
+	if len(prep.Live) == 0 && len(prep.Ended) > 0 {
+		return prep, fmt.Errorf("все звонки VK завершены — создайте новые")
 	}
 	if len(payload.Hashes) == 0 {
-		return ""
+		if firstErr != nil {
+			return prep, firstErr
+		}
+		return prep, fmt.Errorf("не удалось получить TURN-креды VK")
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		a.log("   [VK Auth] creds file: "+err.Error(), "warn")
-		return ""
+		return prep, fmt.Errorf("creds file: %w", err)
 	}
 	path := "vk-creds.json"
 	if a.baseDir != "" {
 		path = filepath.Join(a.baseDir, "vk-creds.json")
 	}
 	if err := os.WriteFile(path, raw, 0600); err != nil {
-		a.log("   [VK Auth] creds file: "+err.Error(), "warn")
-		return ""
+		return prep, fmt.Errorf("creds file: %w", err)
 	}
+	prep.File = path
 	a.log(fmt.Sprintf("   [VK Auth] TURN заранее получен для %d ссылок", len(payload.Hashes)), "info")
-	return path
+	return prep, nil
 }
 
 func (a *App) removeVkCredsFile() {
@@ -212,6 +278,172 @@ func (a *App) removeVkCredsFile() {
 		return
 	}
 	_ = os.Remove(filepath.Join(a.baseDir, "vk-creds.json"))
+}
+
+// VkGenerateHashes creates new VK calls for the active account and returns
+// their join hashes. Count is clamped to 1..10; callers also cap it by the
+// free profile slots.
+func (a *App) VkGenerateHashes(count int) VkGenerateResult {
+	if normalizeVKAuth(a.getCfg().VKAuth) != "account" {
+		return VkGenerateResult{Error: "сначала включите вход через аккаунт VK"}
+	}
+	if count < 1 {
+		count = 1
+	}
+	if count > 10 {
+		count = 10
+	}
+	token, err := a.ensureVkToken(context.Background())
+	if err != nil {
+		return VkGenerateResult{Error: err.Error()}
+	}
+	ctx := context.Background()
+	out := make([]string, 0, count)
+	var lastErr error
+	for i := 0; i < count; i++ {
+		if i > 0 {
+			time.Sleep(3 * time.Second)
+		}
+		hash, err := a.vkStartCallWithRetry(ctx, token)
+		if err != nil {
+			lastErr = err
+			break
+		}
+		out = append(out, hash)
+		a.log(fmt.Sprintf("   [VK] создан звонок %d/%d: %s", i+1, count, shortVKHash(hash)), "success")
+	}
+	if len(out) == 0 {
+		msg := "не удалось создать звонки VK"
+		if lastErr != nil {
+			msg += ": " + lastErr.Error()
+		}
+		return VkGenerateResult{Error: msg}
+	}
+	res := VkGenerateResult{OK: true, Hashes: out}
+	if lastErr != nil {
+		res.Warning = fmt.Sprintf("создано %d из %d: %s", len(out), count, lastErr.Error())
+	}
+	return res
+}
+
+func (a *App) vkStartCallWithRetry(ctx context.Context, token string) (string, error) {
+	pauses := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}
+	var lastErr error
+	for attempt := 0; ; attempt++ {
+		hash, err := a.vkStartCall(ctx, token)
+		if err == nil {
+			return hash, nil
+		}
+		lastErr = err
+		if !vkInternalServerError(err) || attempt >= len(pauses) {
+			return "", lastErr
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(pauses[attempt]):
+		}
+	}
+}
+
+func (a *App) vkStartCall(ctx context.Context, token string) (string, error) {
+	endpoint := "https://api.vk.ru/method/calls.start?v=5.199&access_token=" + url.QueryEscape(token)
+	resp, err := a.vkGetJSON(ctx, endpoint)
+	if err != nil {
+		return "", err
+	}
+	return vkCallHashFromStartResponse(resp)
+}
+
+func vkCallHashFromStartResponse(resp map[string]interface{}) (string, error) {
+	if e := vkAPIError(resp); e != "" {
+		return "", fmt.Errorf("calls.start: %s", e)
+	}
+	response, _ := resp["response"].(map[string]interface{})
+	join, _ := response["join_link"].(string)
+	hash := stripVKCallLink(join)
+	if len(hash) < 16 {
+		return "", fmt.Errorf("calls.start: некорректная ссылка на звонок")
+	}
+	return hash, nil
+}
+
+func vkInternalServerError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "internal server error") || strings.Contains(s, "10 internal")
+}
+
+func (a *App) vkCheckCall(ctx context.Context, token, hash string) vkCallState {
+	link := "https://vk.com/call/join/" + stripVKCallLink(hash)
+	endpoint := "https://api.vk.ru/method/messages.getCallPreview?v=5.199&access_token=" +
+		url.QueryEscape(token) + "&link=" + url.QueryEscape(link)
+	resp, err := a.vkGetJSON(ctx, endpoint)
+	return classifyVkCallPreview(resp, err)
+}
+
+func classifyVkCallPreview(resp map[string]interface{}, err error) vkCallState {
+	if err != nil {
+		return vkCallUnknown
+	}
+	if e := vkAPIError(resp); e != "" {
+		code, hasCode := vkAPIErrorCode(resp)
+		if hasCode {
+			switch {
+			case code == 951 || code == 954 || (code >= 9000 && code <= 9004):
+				return vkCallEnded
+			case code == 5:
+				return vkCallUnknown
+			}
+		}
+		low := strings.ToLower(e)
+		if strings.Contains(low, "not found") || strings.Contains(low, "finished") || strings.Contains(low, "ended") {
+			return vkCallEnded
+		}
+		return vkCallUnknown
+	}
+	if _, ok := resp["response"]; ok {
+		return vkCallAlive
+	}
+	return vkCallUnknown
+}
+
+func (a *App) vkGetJSON(ctx context.Context, endpoint string) (map[string]interface{}, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := a.vkState().client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("не JSON (%d байт)", len(body))
+	}
+	return out, nil
+}
+
+func vkAPIErrorCode(obj map[string]interface{}) (int, bool) {
+	if obj == nil {
+		return 0, false
+	}
+	if e, ok := obj["error"].(map[string]interface{}); ok {
+		if _, ok := e["error_code"]; ok {
+			return int(vkNumber(e["error_code"])), true
+		}
+	}
+	if _, ok := obj["error_code"]; ok {
+		return int(vkNumber(obj["error_code"])), true
+	}
+	return 0, false
 }
 
 func vkHashList(raw string) []string {
