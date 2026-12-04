@@ -57,7 +57,9 @@ func openVkLoginWebView(baseDir string) (string, error) {
 		return "", fmt.Errorf("VK login bind: %w", err)
 	}
 	w.Init(vkLoginJS)
-	w.Navigate("https://vk.com/")
+	// Upstream logs in through m.vk.ru; the session cookie then covers
+	// login.vk.ru (which mints the web_token used by the VK API).
+	w.Navigate("https://m.vk.ru/login")
 	w.Run()
 
 	finish("error:cancelled")

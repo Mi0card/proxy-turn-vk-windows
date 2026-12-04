@@ -1,9 +1,11 @@
 package main
 
-// vkLoginJS runs in every document of the VK login WebView. After a successful
-// login VK redirects from /login to a normal page; there we POST the small
-// web_token form to login.vk.* (the browser attaches the session cookies) and
-// read access_token from the JSON response document.
+// vkLoginJS runs in every document of the VK login WebView.
+//
+// Primary path: after login at m.vk.ru the cookie covers login.vk.ru; we POST
+// the web_token form there and read access_token from the JSON response.
+// Fallback: if VK answers unauthorized (or the cookie domain differs), we use
+// VK's OAuth implicit flow and read access_token from the redirect fragment.
 const vkLoginJS = `
 (function() {
     if (window.__wdttVkLoginInstalled) return;
@@ -16,15 +18,39 @@ const vkLoginJS = `
         try { window.wdttVkError(String(e)); } catch (e) {}
     }
 
-    function parseWebToken() {
-        var text = (document.body && document.body.innerText) || '';
-        text = text.trim();
+    function parseFormBody(text) {
+        text = (text || '').trim();
         if (text.charAt(0) !== '{') return false;
         try {
             var j = JSON.parse(text);
             var t = j && j.data && j.data.access_token;
             if (t) { sendToken(t); return true; }
         } catch (e) {}
+        return false;
+    }
+
+    function parseWebToken() {
+        if (parseFormBody(document.body && document.body.innerText)) return true;
+        return false;
+    }
+
+    function parseOAuthFragment() {
+        var hash = (location.hash || '').replace(/^#/, '');
+        if (!hash) return false;
+        var params = {};
+        hash.split('&').forEach(function(pair) {
+            var i = pair.indexOf('=');
+            if (i < 0) return;
+            params[decodeURIComponent(pair.slice(0, i))] = decodeURIComponent(pair.slice(i + 1));
+        });
+        if (params.access_token) {
+            sendToken(params.access_token);
+            return true;
+        }
+        if (params.error) {
+            sendError('VK OAuth: ' + (params.error_description || params.error));
+            return true;
+        }
         return false;
     }
 
@@ -45,14 +71,39 @@ const vkLoginJS = `
         f.submit();
     }
 
+    function startOAuth() {
+        // Guard against a reload loop if VK keeps returning unauthorized.
+        try {
+            if (sessionStorage.getItem('__wdtt_vk_oauth_started') === '1') {
+                sendError('VK web_token: unauthorized');
+                return;
+            }
+            sessionStorage.setItem('__wdtt_vk_oauth_started', '1');
+        } catch (e) {}
+        var redirect = encodeURIComponent('https://oauth.vk.com/blank.html');
+        location.href = 'https://oauth.vk.com/authorize?client_id=6287487' +
+            '&display=mobile&redirect_uri=' + redirect +
+            '&response_type=token&scope=messages&state=wdtt&v=5.199';
+    }
+
     function run() {
+        // OAuth redirect page: https://oauth.vk.com/blank.html#access_token=...
+        if (parseOAuthFragment()) return;
+
         var host = (location.hostname || '').toLowerCase();
+        if (host === 'oauth.vk.com' || host === 'oauth.vk.ru') {
+            // Authorization form is on screen; the redirect fragment is parsed
+            // by the next document.
+            return;
+        }
         if (host === 'login.vk.com' || host === 'login.vk.ru') {
             if (parseWebToken()) return;
             var body = ((document.body && document.body.innerText) || '').trim();
             if (body.charAt(0) === '{') {
-                // No VK session: go back to the normal login page.
-                setTimeout(function() { location.href = 'https://vk.com/login'; }, 600);
+                // {"type":"error","error_info":"unauthorized"}: the session
+                // cookie is not valid for this domain. Try OAuth instead of
+                // navigating back to /login (which caused the reload loop).
+                startOAuth();
             }
             return;
         }

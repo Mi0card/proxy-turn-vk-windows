@@ -6,7 +6,9 @@ Focus: WinDTT — Wails GUI client for a WireGuard/RAW-over-VK-TURN tunnel (prox
 Active: none. S28: engine synced to upstream v1.4.6 (account auth, VK_ANON_DISABLED,
         -account-per-hash); desktop RAW added (gvisor netstack + local UDP bridge to
         go_client -mode raw); VK account login/API join/TURN injection added (default account);
-        deploy passes WDTT_RAW_PORT; build.ps1 full build green. All changes uncommitted.
+        deploy passes WDTT_RAW_PORT; build.ps1 full build green. VK login starts at m.vk.ru/login
+        and falls back to OAuth implicit when web_token returns unauthorized (no reload loop).
+        All changes uncommitted.
 Next: (1) live Windows smoke test with a VK account and a VPS redeployed with -listen-raw;
       (2) commit the diff and trigger/review the upstream v1.4.6 sync PR;
       (3) macOS run-check (login WebView + RAW) on a real Mac; CI macOS build.

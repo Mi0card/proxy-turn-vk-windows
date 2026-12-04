@@ -68,7 +68,7 @@ func openVkLoginWebView(baseDir string) (string, error) {
 
 		w.SetContentView(view)
 		w.MakeKeyAndOrderFront(nil)
-		webkit.LoadURL(view, "https://vk.com/")
+		webkit.LoadURL(view, "https://m.vk.ru/login")
 	})
 
 	select {
