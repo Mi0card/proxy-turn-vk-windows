@@ -6,7 +6,7 @@ Focus: WinDTT — Wails GUI client for a WireGuard/RAW-over-VK-TURN tunnel (prox
 Active: none. S29: engine synced to upstream v1.5.1; local go_client layer rebased (raw mode,
         Windows listen/tun_fd, RAWCONF); VK Teams auth added as default (no login/call links,
         teams_creds.json cache, workers 9..54); VK account/anonymous remain selectable; unified
-        audio+video obfs option added; AppVersion 0.3.7; build.ps1 green.
+        audio+video obfs option added; AppVersion 0.3.7; build.ps1 green; -n hint moved under input.
 Next: (1) live Windows smoke: VK Teams connect on a VPS redeployed with the v1.5.1 server, then
       unified video; (2) verify the scheduled sync PR stays clean (pushed d8e158c);
       (3) macOS run-check + CI build.

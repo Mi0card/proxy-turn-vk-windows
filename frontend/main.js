@@ -2077,11 +2077,11 @@ function updateWorkersHint() {
   inp.disabled = mode === 'account';
   inp.max = mode === 'teams' ? '54' : '162';
   if (mode === 'teams') {
-    hint.textContent = '9–54, кратно 9 (округлится вниз); 9 потоков = 1 гость/звонок';
+    hint.textContent = '9–54, шаг 9 · 9 потоков = 1 звонок';
   } else if (mode === 'account') {
-    hint.textContent = 'в аккаунте: 1–10 на ссылку, считается автоматически';
+    hint.textContent = '1–10 на ссылку · считается автоматически';
   } else {
-    hint.textContent = 'для анонимного режима: кратно 9, макс 162';
+    hint.textContent = 'кратно 9 · до 162';
   }
 }
 
