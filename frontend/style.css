@@ -433,7 +433,7 @@ body.sidebar-collapsed .collapse-btn .ico { transform: rotate(180deg); }
 /* ══════════ Fields ══════════ */
 .fields { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
 .fields--top { margin-top: 8px; }
-.fields--grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.fields--grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; align-items: start; }
 
 .field-row {
   display: flex;
