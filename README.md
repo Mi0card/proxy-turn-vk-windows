@@ -120,7 +120,7 @@ networksetup -setsocksfirewallproxy Wi-Fi 127.0.0.1 1080
 
 ## Сборка
 
-Требуется: Go 1.23+, [Wails CLI](https://wails.io/docs/gettingstarted/installation), GCC (MSYS2).
+Требуется: Go 1.25+, [Wails CLI v2.16.0](https://wails.io/docs/gettingstarted/installation), GCC (MSYS2).
 
 ```powershell
 # Windows (PowerShell)

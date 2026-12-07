@@ -3,6 +3,9 @@
 # Cap 50 active lines; maintain.md moves superseded/expired ones to the Archive section.
 # Format: `D<n> <YYYY-MM-DD> [scope] decision — why. (Supersedes D<m>.)`
 
+- D31 2026-12-07 [stack] Wails runtime and CI CLI are pinned together at v2.16.0 (root Go 1.25.0);
+  CI no longer installs `@latest` and its cache keys include the CLI version. v2.17+ needs Go 1.26
+  and a Windows/macOS retest before upgrading. (S29; supersedes the Wails/Go line in CLAUDE facts.)
 - D30 2026-12-07 [vk, engine] VK Teams is the default auth (upstream v1.5.1): `Config.VKTeams` is a
   separate bool, true when the key is absent, so old configs migrate like upstream. Engine runs
   `-vk-auth teams -teams-cache` and creates its own call; login/creds/liveness/call lifecycle are

@@ -99,7 +99,7 @@ Unattended (oneshot, CI): question budget spent up front; the `(assumed)` ledger
 ## Project facts  <!-- filled by bootstrap; keep ≤20 lines -->
 - What: Windows/macOS GUI client for a WireGuard-over-VK-TURN tunnel: SOCKS5/HTTP/system proxies,
   rule-based routing, SSH VPS deploy, manual VK captcha in a native window. Educational project.
-- Stack: Go 1.23.1 root + Wails v2 (GUI) + vanilla JS/HTML/CSS; wireguard userspace + gvisor
+- Stack: Go 1.25.0 root + Wails v2.16.0 (GUI) + vanilla JS/HTML/CSS; wireguard userspace + gvisor
   netstack. Engine modules `go_client/` (go 1.26) & `server_src/` (go 1.25, Linux-only) are
   auto-synced from `SpaceNeuroX/proxy-turn-vk-android` — never edit them locally, EXCEPT the
   carved-out local go_client layer re-applied after each sync from

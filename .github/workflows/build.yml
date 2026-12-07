@@ -100,11 +100,11 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/go/bin/wails.exe
-          key: ${{ runner.os }}-wails-cli-v2-go1.24
+          key: ${{ runner.os }}-wails-cli-v2.16.0-go1.26
 
       - name: Install Wails CLI
         if: steps.cache-wails.outputs.cache-hit != 'true'
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
 
       - name: Ensure embed stubs exist
         shell: pwsh
@@ -239,11 +239,11 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/go/bin/wails
-          key: darwin-wails-cli-v2-go1.24
+          key: darwin-wails-cli-v2.16.0-go1.26
 
       - name: Install Wails CLI
         if: steps.cache-wails.outputs.cache-hit != 'true'
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.16.0
 
       # go:embed требует, чтобы файлы существовали на момент go mod tidy —
       # содержимое неважно, ниже оно перезаписывается настоящими бинарниками.

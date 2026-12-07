@@ -30,7 +30,7 @@ Blocked: live VK/VPS and macOS checks unavailable on this host
 
 ## Recently shipped (≤3 one-liners; anything older lives in the journal)
 - S29: upstream v1.5.1 + VK Teams default + unified obfs option + rebased local layer; AppVersion
-  0.3.7; committed/pushed as d8e158c.
+  0.3.7; Wails/CLI v2.16.0 + root Go 1.25.0; committed/pushed as d8e158c.
 - S28: upstream v1.4.6 + RAW desktop mode + VK account auth + VK call generation/liveness/replace.
 - S27: v0.3.4 stop-priority gate + unified app shutdown (D25, I23).
 
