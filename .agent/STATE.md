@@ -8,7 +8,7 @@ Active: none. S29: engine synced to upstream v1.5.1; local go_client layer rebas
         teams_creds.json cache, workers 9..54); VK account/anonymous remain selectable; unified
         audio+video obfs option added; AppVersion 0.3.7; build.ps1 green.
 Next: (1) live Windows smoke: VK Teams connect on a VPS redeployed with the v1.5.1 server, then
-      unified video; (2) commit the diff and verify the scheduled sync PR stays clean;
+      unified video; (2) verify the scheduled sync PR stays clean (pushed d8e158c);
       (3) macOS run-check + CI build.
 Blocked: live VK/VPS and macOS checks unavailable on this host
 
@@ -29,7 +29,8 @@ Blocked: live VK/VPS and macOS checks unavailable on this host
   restartAfterExit, wake). Async tails must use withTunnelGen.
 
 ## Recently shipped (≤3 one-liners; anything older lives in the journal)
-- S29: upstream v1.5.1 + VK Teams default + unified obfs option + rebased local layer; AppVersion 0.3.7.
+- S29: upstream v1.5.1 + VK Teams default + unified obfs option + rebased local layer; AppVersion
+  0.3.7; committed/pushed as d8e158c.
 - S28: upstream v1.4.6 + RAW desktop mode + VK account auth + VK call generation/liveness/replace.
 - S27: v0.3.4 stop-priority gate + unified app shutdown (D25, I23).
 
