@@ -14,6 +14,7 @@ build/windows/wails.exe.manifest
 
 # Runtime secrets/cache written next to the executable
 vk-creds.json
+teams_creds.json
 webview2_vk/
 webview2_captcha/
 

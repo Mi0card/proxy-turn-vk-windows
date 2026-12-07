@@ -50,7 +50,7 @@ index 0000000..d8a3af8
 +	return conn, nil
 +}
 diff --git a/go_client/main.go b/go_client/main.go
-index a99fa17..f9e6798 100644
+index ba7e15a..80947ba 100644
 --- a/go_client/main.go
 +++ b/go_client/main.go
 @@ -9,6 +9,7 @@ import (
@@ -61,16 +61,16 @@ index a99fa17..f9e6798 100644
  	"strings"
  	"sync"
  	"sync/atomic"
-@@ -186,7 +187,7 @@ func main() {
- 	dnsFallback := flag.String("dns-fallback", "", "DNS текущей сети (оператора/роутера) через запятую — запасной для -go-dns, основной для -go-dns operator")
- 	obfsMode := flag.String("obfs", "audio", "режим обфускации (audio/video)")
+@@ -187,7 +188,7 @@ func main() {
+ 	obfsMode := flag.String("obfs", "audio", "режим обфускации (audio/video/unified)")
+ 	teamsCache := flag.String("teams-cache", "", "файл кэша кредов VK Teams (только -vk-auth teams)")
  	checkHashes := flag.Bool("check-hashes", false, "проверить VK-хеши и выйти")
 -	connMode := flag.String("mode", "vpn", "режим клиента (vpn|socks|rawtun)")
 +	connMode := flag.String("mode", "vpn", "режим клиента (vpn|socks|rawtun|raw)")
  	socksAddr := flag.String("socks", "127.0.0.1:1080", "локальный SOCKS5 (только -mode socks)")
  	socksAuth := flag.Bool("socks-auth", false, "требовать логин и пароль SOCKS5")
  	socksUser := flag.String("socks-user", "", "логин SOCKS5")
-@@ -203,7 +204,7 @@ func main() {
+@@ -204,7 +205,7 @@ func main() {
  
  	flag.Parse()
  	activeConnMode := strings.ToLower(strings.TrimSpace(*connMode))
@@ -79,7 +79,7 @@ index a99fa17..f9e6798 100644
  		activeConnMode = "vpn"
  	}
  	if activeConnMode == "socks" && *socksAuth {
-@@ -294,7 +295,7 @@ func main() {
+@@ -301,7 +302,7 @@ func main() {
  		WrapKey:   wrapKey,
  		ObfsMode:  normalizeObfsMode(*obfsMode),
  		NoDTLS:    *noDTLS,
@@ -88,7 +88,7 @@ index a99fa17..f9e6798 100644
  		Transport: activeTurnTransport,
  	}
  
-@@ -371,9 +372,9 @@ func main() {
+@@ -378,9 +379,9 @@ func main() {
  	stopLocalConn := context.AfterFunc(ctx, func() { _ = localConn.Close() })
  	defer stopLocalConn()
  
@@ -101,16 +101,16 @@ index a99fa17..f9e6798 100644
  	}
  
  	numGroups := (*numW + groupSize - 1) / groupSize
-@@ -396,7 +397,7 @@ func main() {
- 	log.Printf("[КЛИЕНТ] TLS: Chrome 146 fingerprint")
+@@ -401,7 +402,7 @@ func main() {
+ 	log.Println("[КЛИЕНТ] ═══════════════════════════════════════")
  	log.Printf("[КЛИЕНТ] Воркеров: %d (групп: %d, по %d)", *numW, numGroups, groupSize)
  	log.Printf("[КЛИЕНТ] Хешей: %d", len(hashes))
--	log.Printf("[КЛИЕНТ] Слушаю: %s | Пир: %s", *listen, *peerAddr)
-+	log.Printf("[КЛИЕНТ] Слушаю: %s | Пир: %s", localConn.LocalAddr(), *peerAddr)
+-	log.Printf("[КЛИЕНТ] Слушаю %s, сервер %s", *listen, *peerAddr)
++	log.Printf("[КЛИЕНТ] Слушаю %s, сервер %s", localConn.LocalAddr(), *peerAddr)
  	log.Printf("[КЛИЕНТ] TURN-транспорт: %s", strings.ToUpper(tp.Transport))
  	if len(tp.Hosts) > 0 {
  		log.Printf("[КЛИЕНТ] Свои TURN-адреса: %s", strings.Join(tp.Hosts, ", "))
-@@ -449,6 +450,10 @@ func main() {
+@@ -454,6 +455,10 @@ func main() {
  					return
  				}
  				ip, dnsCSV, mtuStr := parts[0], parts[1], parts[2]
@@ -121,7 +121,7 @@ index a99fa17..f9e6798 100644
  				fmt.Println()
  				fmt.Println("╔══════════════ RAW Конфиг ══════════════╗")
  				fmt.Printf("║ %-40s ║\n", fmt.Sprintf("IP = %s", ip))
-@@ -456,6 +461,10 @@ func main() {
+@@ -461,6 +466,11 @@ func main() {
  				fmt.Printf("║ %-40s ║\n", fmt.Sprintf("MTU = %s", mtuStr))
  				fmt.Println("╚══════════════════════════════════════╝")
  
@@ -129,6 +129,7 @@ index a99fa17..f9e6798 100644
 +					log.Printf("[RAW] Desktop raw-IP через локальный UDP %s", localConn.LocalAddr())
 +					return
 +				}
++
  				if *tunFdSock == "" {
  					log.Println("[RAW] Ошибка: -tun-fd-sock не указан")
  					return

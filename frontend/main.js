@@ -75,7 +75,7 @@ const DEFAULTS = (() => {
     captcha:  v('captcha-mode', 'auto'),
     obfs:     v('obfs-mode', 'audio'),
     connMode: v('conn-mode', 'vpn'),
-    vkAuth:   v('vk-auth', 'account'),
+    vkAuth:   v('vk-auth', 'teams'),
     accountPerHash: v('account-per-hash', '8'),
     rawPort:  v('raw-port', '56003'),
     sshPort:  v('d-port', '22'),
@@ -169,6 +169,9 @@ window.addEventListener('load', async () => {
   window.runtime.EventsOn('sysproxy:status', onSysProxyStatus);
   window.runtime.EventsOn('ruleset:progress', onRulesetProgress);
   window.runtime.EventsOn('window:visibility', onWindowVisibility);
+
+  // Режим входа по умолчанию (VK Teams) должен применяться и без конфига.
+  updateVkModeControls();
 
   // Каждый бэкенд-вызов изолирован: сбой одного не обрывает инициализацию.
   try {
@@ -330,8 +333,11 @@ function loadConfig(cfg) {
     for (let o of cmode.options) if (o.value === cfg.conn_mode) o.selected = true;
   }
   const va = document.getElementById('vk-auth');
-  if (cfg.vk_auth && va) {
-    for (let o of va.options) if (o.value === cfg.vk_auth) o.selected = true;
+  if (va) {
+    // Отсутствие vk_teams в старом конфиге = VK Teams (как в upstream).
+    va.value = cfg.vk_teams !== false
+      ? 'teams'
+      : (cfg.vk_auth === 'anonymous' ? 'anonymous' : 'account');
   }
   if (cfg.raw_port) setVal('raw-port', cfg.raw_port);
   if (cfg.account_per_hash) setVal('account-per-hash', cfg.account_per_hash);
@@ -361,9 +367,23 @@ function loadConfig(cfg) {
   const gpu = document.getElementById('gpu-accel');
   if (gpu) gpu.checked = cfg.disable_gpu !== true;
   toggleAuth();
+  updateVkModeControls();
+}
+
+function getAuthMode() {
+  return document.getElementById('vk-auth')?.value || DEFAULTS.vkAuth;
+}
+
+// Та же нормализация, что normalizeTeamsWorkers в app.go: 9..54, кратно 9.
+function teamsWorkersValue(raw) {
+  let n = parseInt(raw, 10);
+  if (!Number.isFinite(n) || n < 9) n = 9;
+  if (n > 54) n = 54;
+  return n - (n % 9);
 }
 
 function collectConfig() {
+  const authMode = getAuthMode();
   return {
     vk:           getVkHashes(),
     srv:          getVal('srv'),
@@ -374,7 +394,8 @@ function collectConfig() {
     obfs_mode:    document.getElementById('obfs-mode')?.value || DEFAULTS.obfs,
     conn_mode:    document.getElementById('conn-mode')?.value || DEFAULTS.connMode,
     raw_port:     getVal('raw-port') || DEFAULTS.rawPort,
-    vk_auth:      document.getElementById('vk-auth')?.value || DEFAULTS.vkAuth,
+    vk_auth:      authMode === 'teams' ? 'account' : authMode,
+    vk_teams:     authMode === 'teams',
     account_per_hash: getVal('account-per-hash') || DEFAULTS.accountPerHash,
     device_id:    '',   // заполнится на Go-стороне
     px_host:      getVal('px-host') || DEFAULTS.pxHost,
@@ -443,6 +464,7 @@ function applyProfile(p) {
   setOpt('captcha-mode', p.captcha_mode);
   setOpt('obfs-mode', p.obfs_mode);
   setOpt('conn-mode', p.conn_mode || DEFAULTS.connMode);
+  updateVkModeControls();
 }
 
 // Сбрасывает поля подключения к пустым значениям.
@@ -751,21 +773,24 @@ async function connect() {
   const vk  = getVkHashes();
   const srv = getVal('srv').trim();
   const sec = getVal('sec').trim();
-  const n   = getVal('n-workers').trim() || DEFAULTS.workers;
+  const vkAuth   = getAuthMode();
+  const isTeams  = vkAuth === 'teams';
+  const nRaw = getVal('n-workers').trim() || DEFAULTS.workers;
+  const n   = isTeams ? String(teamsWorkersValue(nRaw)) : nRaw;
   const lst = getVal('listen').trim()    || DEFAULTS.listen;
   const cm  = document.getElementById('captcha-mode').value;
   const om  = document.getElementById('obfs-mode')?.value || DEFAULTS.obfs;
   const connMode = document.getElementById('conn-mode')?.value || DEFAULTS.connMode;
   const rawPort  = getVal('raw-port') || DEFAULTS.rawPort;
-  const vkAuth   = document.getElementById('vk-auth')?.value || DEFAULTS.vkAuth;
   const perHash  = getVal('account-per-hash') || DEFAULTS.accountPerHash;
 
-  if (!vk)  { log('Введите VK хеш!',    'error'); return; }
+  if (!isTeams && !vk) { log('Введите VK хеш!', 'error'); return; }
   if (!srv) { log('Введите адрес VPS!', 'error'); return; }
   if (!sec) { log('Введите Secret!',    'error'); return; }
 
-  // Нормализуем хеши: убираем URL-префиксы если есть
-  const hash = vk.split(',').map(h => {
+  // Нормализуем хеши: убираем URL-префиксы если есть.
+  // VK Teams создаёт звонок сам — ссылки не нужны.
+  const hash = isTeams ? '' : vk.split(',').map(h => {
     h = h.trim();
     return h.includes('/') ? h.split('/').pop() : h;
   }).filter(Boolean).join(',');
@@ -788,13 +813,16 @@ async function connect() {
       }
       refreshVkStatus();
     }
+    if (isTeams) {
+      log(`VK Teams: ${n} потоков (${n / 9} × 9), вход и ссылки не нужны — звонок создаётся автоматически.`, 'info');
+    }
 
     log('Подключение  ' + srv + ' (' + (connMode === 'raw' ? 'RAW' : 'WireGuard') + ')', 'info');
     if (connMode === 'raw') {
       log('RAW: сервер должен быть развёрнут с -listen-raw (порт ' + rawPort + ').', 'info');
     }
     const err = await window.go.main.App.TunnelStart(hash, srv, sec, n, lst, cm, deviceID, om,
-      connMode, rawPort, vkAuth, perHash);
+      connMode, rawPort, isTeams ? 'teams' : vkAuth, perHash);
     if (err) {
       log('Ошибка: ' + err, 'error');
       showToast('Не удалось подключиться: ' + err);
@@ -846,8 +874,11 @@ async function vkLogin() {
 }
 
 function onVkAnonDisabled() {
+  // В режимах Teams/аккаунта это событие от старого анонимного туннеля.
+  if (getAuthMode() !== 'anonymous') return;
   const va = document.getElementById('vk-auth');
   if (va) va.value = 'account';
+  updateVkModeControls();
   saveConfig();
   log('VK отключил анонимный вход. Войдите в аккаунт VK и подключитесь снова.', 'error');
   showToast('Нужен вход в VK: анонимный режим отключён', 'error');
@@ -2042,11 +2073,16 @@ function updateWorkersHint() {
   const inp = document.getElementById('n-workers');
   const hint = document.getElementById('n-workers-hint');
   if (!inp || !hint) return;
-  const account = (document.getElementById('vk-auth')?.value || DEFAULTS.vkAuth) === 'account';
-  inp.disabled = account;
-  hint.textContent = account
-    ? 'в аккаунте: 1–10 на ссылку, считается автоматически'
-    : 'для анонимного режима: кратно 9, макс 162';
+  const mode = getAuthMode();
+  inp.disabled = mode === 'account';
+  inp.max = mode === 'teams' ? '54' : '162';
+  if (mode === 'teams') {
+    hint.textContent = '9–54, кратно 9 (округлится вниз); 9 потоков = 1 гость/звонок';
+  } else if (mode === 'account') {
+    hint.textContent = 'в аккаунте: 1–10 на ссылку, считается автоматически';
+  } else {
+    hint.textContent = 'для анонимного режима: кратно 9, макс 162';
+  }
 }
 
 function updateVkGenControls() {
@@ -2055,7 +2091,8 @@ function updateVkGenControls() {
   const hint = document.getElementById('vk-gen-hint');
   if (!btn || !inp || !hint) return;
   const free = Math.max(0, 10 - vkHashArray().length);
-  const account = (document.getElementById('vk-auth')?.value || DEFAULTS.vkAuth) === 'account';
+  const mode = getAuthMode();
+  const account = mode === 'account';
   const max = Math.max(1, free);
   inp.max = String(max);
   let n = parseInt(inp.value, 10);
@@ -2064,9 +2101,40 @@ function updateVkGenControls() {
   inp.value = String(n);
   inp.disabled = free <= 0 || !account;
   btn.disabled = free <= 0 || !account;
-  hint.textContent = !account
-    ? 'нужен режим «Аккаунт VK»'
-    : (free > 0 ? `свободно ${free} из 10` : 'лимит 10 ссылок');
+  if (mode === 'teams') {
+    hint.textContent = 'VK Teams создаёт звонок сам';
+  } else if (!account) {
+    hint.textContent = 'нужен режим «Аккаунт VK»';
+  } else {
+    hint.textContent = free > 0 ? `свободно ${free} из 10` : 'лимит 10 ссылок';
+  }
+}
+
+// Показывает только те элементы, которые нужны выбранному режиму входа.
+function updateVkModeControls() {
+  const mode = getAuthMode();
+  const isTeams = mode === 'teams';
+  const isAccount = mode === 'account';
+  const show = (id, on) => {
+    const el = document.getElementById(id);
+    if (el) el.style.display = on ? '' : 'none';
+  };
+  show('vk-hashes-row', !isTeams);
+  show('vk-gen-row', isAccount);
+  show('account-per-hash-row', isAccount);
+  const card = document.getElementById('vk-account-card');
+  if (card) card.style.display = isAccount ? '' : 'none';
+  const ended = document.getElementById('vk-ended-card');
+  if (ended) ended.style.display = (isAccount && state.endedVkHashes.length) ? '' : 'none';
+  updateVkGenControls();
+  updateWorkersHint();
+}
+
+// Пользователь сменил режим входа — сразу сохраняем, иначе рестарт приложения
+// вернёт режим по умолчанию (VK Teams).
+function onAuthModeChange() {
+  updateVkModeControls();
+  saveConfig();
 }
 
 async function persistActiveProfile() {
@@ -2085,9 +2153,11 @@ async function persistActiveProfile() {
 }
 
 async function generateVkHashes(countOverride) {
-  const vkAuth = document.getElementById('vk-auth')?.value || DEFAULTS.vkAuth;
+  const vkAuth = getAuthMode();
   if (vkAuth !== 'account') {
-    showToast('Создание звонков доступно только в режиме «Аккаунт VK»', 'warn');
+    showToast(vkAuth === 'teams'
+      ? 'VK Teams создаёт звонок сам — ссылки не нужны'
+      : 'Создание звонков доступно только в режиме «Аккаунт VK»', 'warn');
     return;
   }
   const free = Math.max(0, 10 - vkHashArray().length);
@@ -2141,6 +2211,14 @@ async function generateVkHashes(countOverride) {
 }
 
 function onVkEnded(hashes) {
+  // Событие относится к запущенному аккаунт-туннелю; после переключения на
+  // Teams его карточка не должна возвращаться.
+  if (getAuthMode() !== 'account') {
+    state.endedVkHashes = [];
+    const card = document.getElementById('vk-ended-card');
+    if (card) card.style.display = 'none';
+    return;
+  }
   state.endedVkHashes = Array.isArray(hashes) ? hashes.filter(Boolean) : [];
   const card = document.getElementById('vk-ended-card');
   const text = document.getElementById('vk-ended-text');
@@ -2162,6 +2240,11 @@ function dismissEndedVkHashes() {
 }
 
 async function replaceEndedVkHashes() {
+  if (getAuthMode() !== 'account') {
+    dismissEndedVkHashes();
+    showToast('Замена звонков доступна только в режиме «Аккаунт VK»', 'warn');
+    return;
+  }
   const dead = state.endedVkHashes.slice();
   if (!dead.length) return;
   await saveConfig();
@@ -2268,17 +2351,19 @@ function escAttr(s) {
 function helpText(ver) {
   return `WinDTT  v${ver}
 WireGuard / RAW over VK TURN — туннель через звонки VK
+  VK Teams (по умолчанию): вход и ссылки не нужны — звонок создаётся автоматически.
   Аккаунт VK: вход в отдельном окне; звонки можно создать кнопкой «Создать звонки VK».
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ПОДКЛЮЧЕНИЕ
   1. Вставьте ссылку → «Разобрать»:
-     · wdtt://…  — заполнит форму (VK хеш, VPS, Secret);
+     · wdtt://…  — заполнит форму (VPS, Secret; VK хеш — для аккаунта/анонимного);
      · qwdtt://config?… — импортирует готовый профиль подключения.
-     Либо заполните вручную: VK хеш, VPS адрес (IP:PORT), Secret.
-  2. Нажмите «▶ Подключить».
-  3. В режиме «Аккаунт VK» при необходимости войдите в VK и создайте звонки.
-  4. Нажмите «Подключить». Для SOCKS5/HTTP/системного прокси используйте вкладку «Прокси».
+     Либо заполните вручную: VPS адрес (IP:PORT), Secret. VK хеш нужен только
+     для режимов «Аккаунт VK» и «Анонимно».
+  2. Проверьте режим входа (по умолчанию «VK Teams»: вход не требуется).
+  3. Нажмите «▶ Подключить».
+  4. Для SOCKS5/HTTP/системного прокси используйте вкладку «Прокси».
      WireGuard-конфиг на одноимённой вкладке нужен только для внешнего клиента.
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

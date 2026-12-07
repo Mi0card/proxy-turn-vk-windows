@@ -28,13 +28,17 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const AppVersion = "0.3.6"
+const AppVersion = "0.3.7"
 
 const (
 	defaultRawPort        = "56003"
 	defaultAccountPerHash = 8
 	minAccountPerHash     = 1
 	maxAccountPerHash     = 10
+	// VK Teams: 9 воркеров на гостя/звонок, не больше 54 — как upstream
+	// SettingsStore.TEAMS_MAX_WORKERS / teamsWorkers().
+	minTeamsWorkers = 9
+	maxTeamsWorkers = 54
 )
 
 func normalizeConnMode(mode string) string {
@@ -45,10 +49,27 @@ func normalizeConnMode(mode string) string {
 }
 
 func normalizeVKAuth(mode string) string {
-	if strings.EqualFold(strings.TrimSpace(mode), "anonymous") {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "teams":
+		return "teams"
+	case "anonymous":
 		return "anonymous"
+	default:
+		return "account"
 	}
-	return "account"
+}
+
+// normalizeTeamsWorkers — потоки в режиме VK Teams: каждые 9 воркеров — это
+// отдельный гость и звонок, поэтому допустимо 9..54 и обязательно кратно 9.
+func normalizeTeamsWorkers(value string) string {
+	n, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || n < minTeamsWorkers {
+		n = minTeamsWorkers
+	}
+	if n > maxTeamsWorkers {
+		n = maxTeamsWorkers
+	}
+	return strconv.Itoa(n / minTeamsWorkers * minTeamsWorkers)
 }
 
 func normalizeRawPort(port string) string {
@@ -114,8 +135,13 @@ type Config struct {
 	ConnMode string `json:"conn_mode,omitempty"`
 	// RawPort - порт raw-слушателя на VPS (-listen-raw), по умолчанию 56003.
 	RawPort string `json:"raw_port,omitempty"`
-	// VKAuth - режим авторизации VK: account (по умолчанию) или anonymous.
+	// VKAuth - режим авторизации VK: account или anonymous. Используется только
+	// когда VKTeams выключен.
 	VKAuth string `json:"vk_auth,omitempty"`
+	// VKTeams - подключение через VK Teams: вход и ссылки на звонки не нужны,
+	// движок сам регистрирует гостя и создаёт звонок. Включён по умолчанию;
+	// отсутствие ключа в старом конфиге также означает true (как в upstream).
+	VKTeams bool `json:"vk_teams"`
 	// AccountPerHash - потоков на одну ссылку VK в режиме account (1..10).
 	AccountPerHash string `json:"account_per_hash,omitempty"`
 	// VKLoggedIn - только UI-подсказка; сессия VK живёт в WebView-профиле.
@@ -724,6 +750,7 @@ func (a *App) loadConfig() {
 	a.cfg.ConnMode = "vpn"
 	a.cfg.RawPort = defaultRawPort
 	a.cfg.VKAuth = "account"
+	a.cfg.VKTeams = true
 	a.cfg.AccountPerHash = strconv.Itoa(defaultAccountPerHash)
 
 	data, err := os.ReadFile(a.configFile)
@@ -1291,6 +1318,71 @@ func generateUUID() string {
 		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
+// teamsCachePath — кэш TURN-кредов VK Teams рядом с исполняемым файлом
+// (как vk-creds.json). Файл переживает перезапуски и не коммитится в git.
+func (a *App) teamsCachePath() string {
+	if a.baseDir != "" {
+		return filepath.Join(a.baseDir, "teams_creds.json")
+	}
+	return "teams_creds.json"
+}
+
+// resolveTunnelStart применяет к входным данным выбранный режим входа:
+// Teams сам создаёт звонок (ссылка — placeholder, воркеры 9..54), аккаунт
+// считает потоки как per-hash × число ссылок, anonymous идёт как есть.
+func resolveTunnelStart(vk, n, vkAuth, accountPerHash string) (string, int) {
+	totalN, _ := strconv.Atoi(n)
+	switch vkAuth {
+	case "teams":
+		totalN, _ = strconv.Atoi(normalizeTeamsWorkers(n))
+		return "vkteams", totalN
+	case "account":
+		perHash, _ := strconv.Atoi(accountPerHash)
+		hashes := countVKHashes(vk)
+		if hashes < 1 {
+			hashes = 1
+		}
+		return vk, perHash * hashes
+	default:
+		return vk, totalN
+	}
+}
+
+// buildClientArgs собирает командную строку wdtt-client. Вынесено отдельно,
+// чтобы тесты фиксировали различия режимов account / teams / anonymous.
+func buildClientArgs(peerAddr, vk, sec, listen, deviceID, captchaMode, obfsMode,
+	connMode, vkAuth, accountPerHash, vkCredsFile, teamsCacheFile string, workers int,
+) []string {
+	args := []string{
+		"-peer", peerAddr,
+		"-vk", vk,
+		"-password", sec,
+		"-n", strconv.Itoa(workers),
+		"-listen", listen,
+		"-device-id", deviceID,
+		"-captcha-mode", captchaMode,
+		"-vk-auth", vkAuth,
+	}
+	if connMode == "raw" {
+		args = append(args, "-mode", "raw")
+	}
+	switch vkAuth {
+	case "account":
+		args = append(args, "-account-per-hash", accountPerHash)
+		if vkCredsFile != "" {
+			args = append(args, "-vk-creds-file", vkCredsFile)
+		}
+	case "teams":
+		if teamsCacheFile != "" {
+			args = append(args, "-teams-cache", teamsCacheFile)
+		}
+	}
+	if obfsMode != "" && obfsMode != "audio" {
+		args = append(args, "-obfs", obfsMode)
+	}
+	return args
+}
+
 func (a *App) TunnelStart(
 	vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode, connMode, rawPort, vkAuth, accountPerHash string,
 ) string {
@@ -1383,40 +1475,12 @@ func (a *App) startTunnelLocked(
 		}
 	}
 
-	totalN, _ := strconv.Atoi(n)
-	if vkAuth == "account" {
-		perHash, _ := strconv.Atoi(accountPerHash)
-		hashes := countVKHashes(vk)
-		if hashes < 1 {
-			hashes = 1
-		}
-		totalN = perHash * hashes
-	}
+	vk, totalN := resolveTunnelStart(vk, n, vkAuth, accountPerHash)
 	a.totalWorkers = totalN
 	a.activeWorkers = 0
 
-	args := []string{
-		"-peer", peerAddr,
-		"-vk", vk,
-		"-password", sec,
-		"-n", strconv.Itoa(totalN),
-		"-listen", listen,
-		"-device-id", deviceID,
-		"-captcha-mode", captchaMode,
-		"-vk-auth", vkAuth,
-	}
-	if connMode == "raw" {
-		args = append(args, "-mode", "raw")
-	}
-	if vkAuth == "account" {
-		args = append(args, "-account-per-hash", accountPerHash)
-		if vkCredsFile != "" {
-			args = append(args, "-vk-creds-file", vkCredsFile)
-		}
-	}
-	if obfsMode != "" && obfsMode != "audio" {
-		args = append(args, "-obfs", obfsMode)
-	}
+	args := buildClientArgs(peerAddr, vk, sec, listen, deviceID, captchaMode, obfsMode,
+		connMode, vkAuth, accountPerHash, vkCredsFile, a.teamsCachePath(), totalN)
 
 	cmd := exec.Command(a.clientExe, args...)
 	cmd.Dir = filepath.Dir(a.clientExe) // wg-turn.conf создаётся в этой папке
@@ -1436,7 +1500,9 @@ func (a *App) startTunnelLocked(
 	}
 
 	if err := cmd.Start(); err != nil {
-		a.removeVkCredsFile()
+		if vkAuth == "account" {
+			a.removeVkCredsFile()
+		}
 		return err.Error()
 	}
 
@@ -3134,6 +3200,7 @@ func (a *App) ImportConfig() ImportResult {
 		return ImportResult{OK: false, Error: "Не удалось прочитать файл: " + err.Error()}
 	}
 	var imported Config
+	imported.VKTeams = true // отсутствие ключа в старом конфиге = VK Teams
 	if err := json.Unmarshal(data, &imported); err != nil {
 		return ImportResult{OK: false, Error: "Некорректный JSON конфигурации: " + err.Error()}
 	}

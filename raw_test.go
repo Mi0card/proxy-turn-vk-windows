@@ -68,8 +68,23 @@ func TestNormalizeTunnelOptions(t *testing.T) {
 	if got := normalizeVKAuth("anonymous"); got != "anonymous" {
 		t.Errorf("normalizeVKAuth = %q", got)
 	}
+	if got := normalizeVKAuth(" TEAMS "); got != "teams" {
+		t.Errorf("normalizeVKAuth teams = %q", got)
+	}
 	if got := normalizeVKAuth(""); got != "account" {
 		t.Errorf("normalizeVKAuth default = %q", got)
+	}
+	if got := normalizeTeamsWorkers("162"); got != "54" {
+		t.Errorf("normalizeTeamsWorkers cap = %q", got)
+	}
+	if got := normalizeTeamsWorkers("17"); got != "9" {
+		t.Errorf("normalizeTeamsWorkers step = %q", got)
+	}
+	if got := normalizeTeamsWorkers("0"); got != "9" {
+		t.Errorf("normalizeTeamsWorkers default = %q", got)
+	}
+	if got := normalizeTeamsWorkers("44"); got != "36" {
+		t.Errorf("normalizeTeamsWorkers round down = %q", got)
 	}
 	if got := normalizeRawPort("70000"); got != defaultRawPort {
 		t.Errorf("normalizeRawPort = %q", got)

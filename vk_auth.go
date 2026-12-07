@@ -284,7 +284,10 @@ func (a *App) removeVkCredsFile() {
 // their join hashes. Count is clamped to 1..10; callers also cap it by the
 // free profile slots.
 func (a *App) VkGenerateHashes(count int) VkGenerateResult {
-	if normalizeVKAuth(a.getCfg().VKAuth) != "account" {
+	cfg := a.getCfg()
+	// VKTeams игнорирует VKAuth (в конфиге он остаётся account), поэтому одной
+	// проверки VKAuth недостаточно: в режиме Teams звонки создаёт движок.
+	if cfg.VKTeams || normalizeVKAuth(cfg.VKAuth) != "account" {
 		return VkGenerateResult{Error: "сначала включите вход через аккаунт VK"}
 	}
 	if count < 1 {

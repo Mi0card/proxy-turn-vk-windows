@@ -161,7 +161,7 @@ func main() {
 				result := strings.TrimPrefix(line, "CAPTCHA_RESULT|")
 				drainCaptchaResult()
 				CaptchaResultChan <- result
-				log.Printf("[КАПЧА] Результат от Kotlin записан в канал")
+				log.Printf("[КАПЧА] Ответ из приложения получен")
 			case strings.HasPrefix(line, "TURN_CREDS|"):
 				handleTurnCredsStdinLine(line)
 			}
@@ -180,12 +180,13 @@ func main() {
 	deviceID := flag.String("device-id", "unknown", "уникальный ID устройства")
 	connPassword := flag.String("password", "", "пароль подключения")
 	captchaMode := flag.String("captcha-mode", "auto", "режим обхода капчи (auto/wv/rjs)")
-	vkAuthMode := flag.String("vk-auth", "anonymous", "режим VK авторизации (account/anonymous)")
+	vkAuthMode := flag.String("vk-auth", "anonymous", "режим VK авторизации (account/anonymous/teams — VK Teams без ссылки на звонок)")
 	vkAnonPath := flag.String("vk-anon-path", "vkcalls", "анонимный путь VK TURN (vkcalls/legacy)")
 	vkCredsFile := flag.String("vk-creds-file", "", "файл с TURN кредами от аккаунта VK")
 	goDNS := flag.String("go-dns", "yandex", "DNS для VK (yandex/cloudflare/google, doh-yandex/doh-cloudflare/doh-google, custom:IP или doh:URL)")
 	dnsFallback := flag.String("dns-fallback", "", "DNS текущей сети (оператора/роутера) через запятую — запасной для -go-dns, основной для -go-dns operator")
-	obfsMode := flag.String("obfs", "audio", "режим обфускации (audio/video)")
+	obfsMode := flag.String("obfs", "audio", "режим обфускации (audio/video/unified)")
+	teamsCache := flag.String("teams-cache", "", "файл кэша кредов VK Teams (только -vk-auth teams)")
 	checkHashes := flag.Bool("check-hashes", false, "проверить VK-хеши и выйти")
 	connMode := flag.String("mode", "vpn", "режим клиента (vpn|socks|rawtun|raw)")
 	socksAddr := flag.String("socks", "127.0.0.1:1080", "локальный SOCKS5 (только -mode socks)")
@@ -225,20 +226,26 @@ func main() {
 	}
 
 	hashes := ParseHashes(*vkHash)
+	if activeVkAuthMode == vkAuthModeTeams {
+		setTeamsCacheFile(*teamsCache)
+		// Звонок клиент создаёт сам, переданные ссылки не используются.
+		*vkHash = teamsLinkPlaceholder
+		hashes = []string{teamsLinkPlaceholder}
+	}
 	if *checkHashes {
 		if len(hashes) == 0 {
 			log.Fatal("[CHECK] Нужен -vk со списком хешей")
 		}
-		log.Printf("[КЛИЕНТ] VK auth mode: %s (hash-check)", activeVkAuthMode)
+		log.Printf("[КЛИЕНТ] Вход VK: %s (проверка ссылок)", activeVkAuthMode)
 		if activeVkAuthMode == "anonymous" {
 			log.Printf("[КЛИЕНТ] VK anon path: %s", activeVkAnonPath)
 		}
-		log.Printf("[КЛИЕНТ] Captcha mode: %s", activeCaptchaMode)
+		log.Printf("[КЛИЕНТ] Режим капчи: %s", activeCaptchaMode)
 		runHashChecks(ctx, hashes)
 		return
 	}
 
-	log.Printf("[КЛИЕНТ] VK auth mode: %s", activeVkAuthMode)
+	log.Printf("[КЛИЕНТ] Вход VK: %s", activeVkAuthMode)
 	if activeVkAuthMode == "anonymous" {
 		log.Printf("[КЛИЕНТ] VK anon path: %s", activeVkAnonPath)
 	}
@@ -275,7 +282,7 @@ func main() {
 	if getVkAuthMode() == "account" {
 		requested := *numW
 		*numW, groupSize = accountWorkerPlan(requested, *accountPerHash, len(hashes))
-		log.Printf("[КЛИЕНТ] Аккаунт VK: %d потоков на ссылку × %d ссылок (запрошено %d, запущу %d)", groupSize, len(hashes), requested, *numW)
+		log.Printf("[КЛИЕНТ] Аккаунт VK: %d потоков на ссылку × %d ссылок (запрошено %d, запускаю %d)", groupSize, len(hashes), requested, *numW)
 	} else {
 		if *numW < workersPerGroup {
 			*numW = workersPerGroup
@@ -393,11 +400,9 @@ func main() {
 	}
 
 	log.Println("[КЛИЕНТ] ═══════════════════════════════════════")
-	log.Printf("[КЛИЕНТ] VK Creds: 2 stable app_id с циклическим fallback")
-	log.Printf("[КЛИЕНТ] TLS: Chrome 146 fingerprint")
 	log.Printf("[КЛИЕНТ] Воркеров: %d (групп: %d, по %d)", *numW, numGroups, groupSize)
 	log.Printf("[КЛИЕНТ] Хешей: %d", len(hashes))
-	log.Printf("[КЛИЕНТ] Слушаю: %s | Пир: %s", localConn.LocalAddr(), *peerAddr)
+	log.Printf("[КЛИЕНТ] Слушаю %s, сервер %s", localConn.LocalAddr(), *peerAddr)
 	log.Printf("[КЛИЕНТ] TURN-транспорт: %s", strings.ToUpper(tp.Transport))
 	if len(tp.Hosts) > 0 {
 		log.Printf("[КЛИЕНТ] Свои TURN-адреса: %s", strings.Join(tp.Hosts, ", "))
@@ -410,9 +415,9 @@ func main() {
 		}
 	}
 	log.Printf("[КЛИЕНТ] WRAP: %s", wrapStatus)
-	log.Printf("[WRAP] Ключ выведен из пароля, режим RTP AEAD активен")
+	log.Printf("[WRAP] RTP AEAD, ключ из пароля профиля")
 	log.Printf("[КЛИЕНТ] Device ID: %s", *deviceID)
-	log.Printf("[КЛИЕНТ] Captcha: %s", captchaStatus)
+	log.Printf("[КЛИЕНТ] Капча: %s", captchaStatus)
 	log.Println("[КЛИЕНТ] ═══════════════════════════════════════")
 
 	stats := NewStats()
@@ -465,6 +470,7 @@ func main() {
 					log.Printf("[RAW] Desktop raw-IP через локальный UDP %s", localConn.LocalAddr())
 					return
 				}
+
 				if *tunFdSock == "" {
 					log.Println("[RAW] Ошибка: -tun-fd-sock не указан")
 					return
@@ -532,6 +538,10 @@ func main() {
 		case <-ctx.Done():
 		}
 	}()
+
+	if activeVkAuthMode == vkAuthModeTeams {
+		enableTeamsUseTracking()
+	}
 
 	var wg sync.WaitGroup
 	workerIDCounter := 1

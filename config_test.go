@@ -56,9 +56,9 @@ func TestConfigNewFieldsDefaultsAndRoundTrip(t *testing.T) {
 	a.loadConfig()
 
 	if a.cfg.ConnMode != "vpn" || a.cfg.RawPort != defaultRawPort ||
-		a.cfg.VKAuth != "account" || a.cfg.AccountPerHash != "8" {
-		t.Fatalf("defaults = conn:%q raw:%q auth:%q perHash:%q",
-			a.cfg.ConnMode, a.cfg.RawPort, a.cfg.VKAuth, a.cfg.AccountPerHash)
+		a.cfg.VKAuth != "account" || !a.cfg.VKTeams || a.cfg.AccountPerHash != "8" {
+		t.Fatalf("defaults = conn:%q raw:%q auth:%q teams:%v perHash:%q",
+			a.cfg.ConnMode, a.cfg.RawPort, a.cfg.VKAuth, a.cfg.VKTeams, a.cfg.AccountPerHash)
 	}
 
 	a.cfg = Config{
@@ -66,6 +66,7 @@ func TestConfigNewFieldsDefaultsAndRoundTrip(t *testing.T) {
 		ConnMode:       "raw",
 		RawPort:        "56004",
 		VKAuth:         "account",
+		VKTeams:        false,
 		AccountPerHash: "10",
 		VKLoggedIn:     true,
 		Profiles:       []ConnProfile{{Name: "P", ConnMode: "raw"}},
@@ -77,9 +78,9 @@ func TestConfigNewFieldsDefaultsAndRoundTrip(t *testing.T) {
 	b := &App{configFile: a.configFile}
 	b.loadConfig()
 	if b.cfg.ConnMode != "raw" || b.cfg.RawPort != "56004" ||
-		b.cfg.VKAuth != "account" || b.cfg.AccountPerHash != "10" || !b.cfg.VKLoggedIn {
-		t.Fatalf("loaded = conn:%q raw:%q auth:%q perHash:%q logged:%v",
-			b.cfg.ConnMode, b.cfg.RawPort, b.cfg.VKAuth, b.cfg.AccountPerHash, b.cfg.VKLoggedIn)
+		b.cfg.VKAuth != "account" || b.cfg.VKTeams || b.cfg.AccountPerHash != "10" || !b.cfg.VKLoggedIn {
+		t.Fatalf("loaded = conn:%q raw:%q auth:%q teams:%v perHash:%q logged:%v",
+			b.cfg.ConnMode, b.cfg.RawPort, b.cfg.VKAuth, b.cfg.VKTeams, b.cfg.AccountPerHash, b.cfg.VKLoggedIn)
 	}
 	if len(b.cfg.Profiles) != 1 || b.cfg.Profiles[0].ConnMode != "raw" {
 		t.Fatalf("profiles = %+v", b.cfg.Profiles)
@@ -91,11 +92,11 @@ func TestSaveConfigPreservesVKLoggedInAndNormalizes(t *testing.T) {
 		configFile: filepath.Join(t.TempDir(), "config.json"),
 		cfg:        Config{VKLoggedIn: true},
 	}
-	a.SaveConfig(Config{ConnMode: " RAW ", RawPort: "70000", VKAuth: "", AccountPerHash: "99"})
+	a.SaveConfig(Config{ConnMode: " RAW ", RawPort: "70000", VKAuth: "", VKTeams: true, AccountPerHash: "99"})
 	if a.cfg.ConnMode != "raw" || a.cfg.RawPort != defaultRawPort ||
-		a.cfg.VKAuth != "account" || a.cfg.AccountPerHash != "10" || !a.cfg.VKLoggedIn {
-		t.Fatalf("saved = conn:%q raw:%q auth:%q perHash:%q logged:%v",
-			a.cfg.ConnMode, a.cfg.RawPort, a.cfg.VKAuth, a.cfg.AccountPerHash, a.cfg.VKLoggedIn)
+		a.cfg.VKAuth != "account" || !a.cfg.VKTeams || a.cfg.AccountPerHash != "10" || !a.cfg.VKLoggedIn {
+		t.Fatalf("saved = conn:%q raw:%q auth:%q teams:%v perHash:%q logged:%v",
+			a.cfg.ConnMode, a.cfg.RawPort, a.cfg.VKAuth, a.cfg.VKTeams, a.cfg.AccountPerHash, a.cfg.VKLoggedIn)
 	}
 }
 
@@ -105,6 +106,7 @@ func TestExportImportNewFields(t *testing.T) {
 		ConnMode:       "raw",
 		RawPort:        "56004",
 		VKAuth:         "account",
+		VKTeams:        true,
 		AccountPerHash: "9",
 		VKLoggedIn:     true,
 		Profiles:       []ConnProfile{{Name: "P", ConnMode: "raw"}},
@@ -114,14 +116,14 @@ func TestExportImportNewFields(t *testing.T) {
 		t.Fatalf("export JSON: %v", err)
 	}
 	if exported.ConnMode != "raw" || exported.RawPort != "56004" ||
-		exported.VKAuth != "account" || exported.AccountPerHash != "9" {
+		exported.VKAuth != "account" || !exported.VKTeams || exported.AccountPerHash != "9" {
 		t.Fatalf("exported = %+v", exported)
 	}
 
 	b := &App{cfg: Config{DeviceID: "keep"}}
 	b.applyImportedConfigLocked(exported)
 	if b.cfg.DeviceID != "keep" || b.cfg.ConnMode != "raw" || b.cfg.RawPort != "56004" ||
-		b.cfg.VKAuth != "account" || b.cfg.AccountPerHash != "9" || b.cfg.VKLoggedIn {
+		b.cfg.VKAuth != "account" || !b.cfg.VKTeams || b.cfg.AccountPerHash != "9" || b.cfg.VKLoggedIn {
 		t.Fatalf("imported = %+v", b.cfg)
 	}
 	if len(b.cfg.Profiles) != 1 || b.cfg.Profiles[0].ConnMode != "raw" {

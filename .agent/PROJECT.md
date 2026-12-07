@@ -29,16 +29,18 @@ windows; VK account TURN credentials are fetched with the VK API and injected th
 - wdtt:// link — deeplink carrying connection params (vk/srv/sec/n) for the tunnel.
 - TURN - relay protocol (pion/turn) used to bridge to VK; "WireGuard over VK TURN" = the tunnel.
 - RAW - no-WireGuard mode: raw IPv4 packets over the same TURN/obfs path; server needs `-listen-raw`.
-- VK account mode - default auth since 2026-12: VK web login -> web_token -> API join -> TURN creds
-  injected into the engine (`VK_AUTH_REQUIRED`/`TURN_CREDS`); anonymous calls are disabled by VK.
-  It also owns call lifecycle: `calls.start` generation, `messages.getCallPreview` liveness, and
-  replace-ended-calls UI; the engine receives only live links.
+- VK Teams mode - default auth since v0.3.7: engine registers a guest and creates its own call
+  (`-vk-auth teams`, `-teams-cache teams_creds.json`); no VK login or call links. Config flag
+  `VKTeams` defaults to true when the key is absent. VK account mode remains selectable: web login
+  -> web_token -> API join -> TURN creds (`VK_AUTH_REQUIRED`/`TURN_CREDS`) plus `calls.start`
+  generation, `messages.getCallPreview` liveness and replace-ended-calls UI.
 - netstack - gvisor userspace TCP/IP stack; lets proxies run without OS admin/privileges.
 - WinINET — Windows internet settings store (registry HKCU) that browsers/Office honor.
 - ruleset — routing rule set: `domain:`, `domain-suffix:`, `keyword:`, `regex:`, `cidr:`, `ip:` and
   `ruleset:geosite-<g>`/`geoip-<g>` from v2ray protobuf dat files; policies block/direct/proxy, first match wins.
-- AppVersion - version const in app.go (`0.3.6`); bumping it triggers the CI build.
-- CaptchaMode / ObfsMode — per-profile tunnel options surfaced in the UI and passed to the engine.
+- AppVersion - version const in app.go (`0.3.7`); bumping it triggers the CI build.
+- CaptchaMode / ObfsMode — per-profile tunnel options (obfs: audio/video/unified). `unified` needs a
+  v1.5.1+ server for the video stream; older servers negotiate down to audio.
 
 ## Landmines (cross-cutting gotchas, ≤15; area-specific ones belong in .agent/areas/)
 <!-- format: symptom → actual cause → what to do instead -->

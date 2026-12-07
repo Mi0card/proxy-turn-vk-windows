@@ -130,7 +130,7 @@
             </div>
           </div>
           <div class="fields">
-            <div class="field-row">
+            <div class="field-row" id="vk-hashes-row">
               <label>VK звонки (хеши) <span class="flag">(-vk)</span></label>
               <div class="field-inp">
                 <div id="vk-list" class="vk-list">
@@ -149,7 +149,7 @@
                 </button>
               </div>
             </div>
-            <div class="field-row">
+            <div class="field-row" id="vk-gen-row">
               <label>Создать звонки VK</label>
               <div class="field-inp">
                 <input id="vk-gen-count" type="number" class="inp inp-sm" value="1" min="1" max="10">
@@ -201,7 +201,9 @@
               <select id="obfs-mode" class="sel">
                 <option value="audio">audio (по умолчанию)</option>
                 <option value="video">video</option>
+                <option value="unified">audio + video (OPUS + H.264)</option>
               </select>
+              <span class="hint">unified — как настоящий звонок; для видео нужен VPS, переразвёрнутый сервером v1.5.1+</span>
             </div>
             <div class="field-row">
               <label>Режим <span class="flag">(-mode)</span></label>
@@ -211,13 +213,14 @@
               </select>
             </div>
             <div class="field-row">
-              <label>VK авторизация</label>
-              <select id="vk-auth" class="sel" onchange="updateVkGenControls();updateWorkersHint()">
+              <label>Режим входа</label>
+              <select id="vk-auth" class="sel" onchange="onAuthModeChange()">
+                <option value="teams" selected>VK Teams (без входа, по умолчанию)</option>
                 <option value="account">Аккаунт VK</option>
                 <option value="anonymous">Анонимно (устарело)</option>
               </select>
             </div>
-            <div class="field-row">
+            <div class="field-row" id="account-per-hash-row">
               <label>Потоков на ссылку <span class="flag">(account)</span></label>
               <div class="field-inp">
                 <input id="account-per-hash" type="number" class="inp inp-sm" value="8" min="1" max="10">

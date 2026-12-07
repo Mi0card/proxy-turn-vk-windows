@@ -3,6 +3,12 @@
 # Cap 50 active lines; maintain.md moves superseded/expired ones to the Archive section.
 # Format: `D<n> <YYYY-MM-DD> [scope] decision — why. (Supersedes D<m>.)`
 
+- D30 2026-12-07 [vk, engine] VK Teams is the default auth (upstream v1.5.1): `Config.VKTeams` is a
+  separate bool, true when the key is absent, so old configs migrate like upstream. Engine runs
+  `-vk-auth teams -teams-cache` and creates its own call; login/creds/liveness/call lifecycle are
+  skipped. Account/anonymous stay selectable with `VKTeams=false`; Teams workers are 9..54 in steps
+  of 9. `unified` obfs is opt-in (audio stays default) and needs a v1.5.1+ server for video.
+  (Supersedes the "account is default" part of D28; D29 still applies to account mode.)
 - D29 2026-12-04 [vk] account mode owns VK call lifecycle too: `calls.start` generation (explicit
   count 1..10, 3 s spacing, retry only error_code=10 / Internal server error), `messages.getCallPreview`
   liveness, live-only engine start, and replace-ended-calls UI. Ended links stay in the profile so

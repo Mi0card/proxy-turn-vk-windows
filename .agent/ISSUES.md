@@ -12,6 +12,10 @@
 # Closed ≤100 (maintain.md deletes the oldest lines; git history keeps everything forever).
 
 ## Open (newest first - scan this section only)
+- I28 2026-12-07 P3 [tests] upstream `go_client` test `TestTeamsDiskCacheSurvivesRestartAndDrop`
+  asserts POSIX mode 0600 and fails on Windows; run it on Linux/CI, use `-skip` on Windows (S29).
+- I27 2026-12-07 P2 [server] `unified` obfs video stream needs the VPS redeployed with the v1.5.1
+  server; old servers negotiate down to audio-only (D30, design 005).
 - I26 2026-12-03 P3 [macos] VK account login and desktop RAW are build-only on this Windows host;
   the WKWebView login window and macOS raw netstack path need a real-Mac run check (ref D27/D28).
 - I24 2026-12-03 P2 [raw] RAW needs a VPS redeployed with -listen-raw; existing servers fail until
