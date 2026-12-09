@@ -21,13 +21,13 @@ func TestRulesetsTextRoundTrip(t *testing.T) {
 	}
 
 	text := rulesetsToText(configs)
-	wantText := "ruleset:geosite-category-ru -> proxy\n" +
-		"# domain-suffix:example.com -> direct\n" +
-		"keyword:youtube -> proxy\n" +
-		"regex:^https?:// -> block\n" +
-		"regex:a->b -> direct\n" +
-		"cidr:10.0.0.0/8 -> direct\n" +
-		"# ip:8.8.8.8 -> block\n"
+	wantText := "ruleset:geosite-category-ru = proxy\n" +
+		"# domain-suffix:example.com = direct\n" +
+		"keyword:youtube = proxy\n" +
+		"regex:^https?:// = block\n" +
+		"regex:a->b = direct\n" +
+		"cidr:10.0.0.0/8 = direct\n" +
+		"# ip:8.8.8.8 = block\n"
 	if text != wantText {
 		t.Fatalf("rulesetsToText:\nполучено:\n%q\nожидалось:\n%q", text, wantText)
 	}
@@ -50,7 +50,7 @@ func TestRulesetsToTextDefensive(t *testing.T) {
 		{Rule: "  keyword:x  ", Policy: "", Enable: true},  // нет политики → proxy
 		{Rule: "keyword:y", Policy: "bogus", Enable: true}, // неизвестная политика → proxy
 	}
-	want := "keyword:x -> proxy\nkeyword:y -> proxy\n"
+	want := "keyword:x = proxy\nkeyword:y = proxy\n"
 	if got := rulesetsToText(configs); got != want {
 		t.Errorf("rulesetsToText: получено %q, ожидалось %q", got, want)
 	}
@@ -84,12 +84,12 @@ func TestParseRulesetsText(t *testing.T) {
 		},
 		{
 			name: "политика в верхнем регистре",
-			in:   "geoip-private -> DIRECT",
+			in:   "geoip-private = DIRECT",
 			want: []RulesetConfig{{Rule: "ruleset:geoip-private", Policy: "direct", Enable: true}},
 		},
 		{
 			name: "выключенное правило",
-			in:   "# ruleset:geosite-ads -> block",
+			in:   "# ruleset:geosite-ads = block",
 			want: []RulesetConfig{{Rule: "ruleset:geosite-ads", Policy: "block", Enable: false}},
 		},
 		{
@@ -111,9 +111,19 @@ func TestParseRulesetsText(t *testing.T) {
 			},
 		},
 		{
-			name: "отступы и пробелы вокруг ->",
+			name: "отступы и пробелы вокруг =",
+			in:   "   keyword:yt   =   direct   ",
+			want: []RulesetConfig{{Rule: "keyword:yt", Policy: "direct", Enable: true}},
+		},
+		{
+			name: "совместимость со стрелкой",
 			in:   "   keyword:yt   ->   direct   ",
 			want: []RulesetConfig{{Rule: "keyword:yt", Policy: "direct", Enable: true}},
+		},
+		{
+			name: "= без пробелов тоже разделитель",
+			in:   "domain:x=proxy",
+			want: []RulesetConfig{{Rule: "domain:x", Policy: "proxy", Enable: true}},
 		},
 		{
 			name: "неразрывный пробел по краям",
@@ -132,6 +142,26 @@ func TestParseRulesetsText(t *testing.T) {
 			name: "-> внутри правила перед политикой",
 			in:   "regex:a->b -> block",
 			want: []RulesetConfig{{Rule: "regex:a->b", Policy: "block", Enable: true}},
+		},
+		{
+			name: "= внутри правила перед политикой",
+			in:   "regex:a->b = block",
+			want: []RulesetConfig{{Rule: "regex:a->b", Policy: "block", Enable: true}},
+		},
+		{
+			name: "= внутри регулярки без политики",
+			in:   `regex:^a=b$`,
+			want: []RulesetConfig{{Rule: `regex:^a=b$`, Policy: "proxy", Enable: true}},
+		},
+		{
+			name: "= внутри регулярки с политикой",
+			in:   `regex:^a=b$ = direct`,
+			want: []RulesetConfig{{Rule: `regex:^a=b$`, Policy: "direct", Enable: true}},
+		},
+		{
+			name: "keyword с = без пробелов",
+			in:   "keyword:a=b",
+			want: []RulesetConfig{{Rule: "keyword:a=b", Policy: "proxy", Enable: true}},
 		},
 	}
 
@@ -191,6 +221,21 @@ func TestParseRulesetsTextErrors(t *testing.T) {
 			wantSub: `после "->" ожидается политика`,
 		},
 		{
+			name:    "неизвестная политика после =",
+			in:      "domain:x = bogus",
+			wantSub: `после "=" ожидается политика`,
+		},
+		{
+			name:    "пустое правило перед =",
+			in:      "= proxy",
+			wantSub: `пустое правило перед "="`,
+		},
+		{
+			name:    "пустая политика после =",
+			in:      "domain:x =",
+			wantSub: `пустая политика после "="`,
+		},
+		{
 			name:    "выключенное неразбираемое правило",
 			in:      "# nope",
 			wantSub: "не удалось разобрать правило",
@@ -229,19 +274,28 @@ func TestParseRulesetsTextKeepsNormalizedValues(t *testing.T) {
 	}
 }
 
-// Документированное ограничение: разделителем считается последнее "->",
-// поэтому хвост правила, совпавший с названием политики, поглощается как
-// политика. Для regex/keyword с "->" это значит, что хвост надо писать иначе.
+// Документированное ограничение: разделителем считается последнее вхождение
+// "=" (или "->"), поэтому хвост правила, совпавший с названием политики,
+// поглощается как политика. Для regex/keyword это значит, что такой хвост
+// надо писать иначе.
 func TestParseRulesetsTextPolicyTailIsAbsorbed(t *testing.T) {
-	rules, errMsg := parseRulesetsText("regex:a->block")
-	if errMsg != "" {
-		t.Fatalf("неожиданная ошибка: %s", errMsg)
+	cases := []struct {
+		in, rule, policy string
+	}{
+		{"regex:a->block", "regex:a", PolicyBlock},
+		{"regex:a=block", "regex:a", PolicyBlock},
 	}
-	if len(rules) != 1 {
-		t.Fatalf("ожидалось 1 правило, получено %+v", rules)
-	}
-	if rules[0].Rule != "regex:a" || rules[0].Policy != PolicyBlock {
-		t.Fatalf("контракт разделителя изменился: %+v", rules[0])
+	for _, c := range cases {
+		rules, errMsg := parseRulesetsText(c.in)
+		if errMsg != "" {
+			t.Fatalf("%q: неожиданная ошибка: %s", c.in, errMsg)
+		}
+		if len(rules) != 1 {
+			t.Fatalf("%q: ожидалось 1 правило, получено %+v", c.in, rules)
+		}
+		if rules[0].Rule != c.rule || rules[0].Policy != c.policy {
+			t.Fatalf("%q: контракт разделителя изменился: %+v", c.in, rules[0])
+		}
 	}
 }
 

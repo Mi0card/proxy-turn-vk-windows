@@ -49,10 +49,11 @@ they get in the single-rule input.
   UI. Rejected.
 Pick A.
 
-**2. How the text carries policy** (user-approved option)
-- A. One line = `rule -> policy`, policy optional and defaulting to `proxy`
-  (chosen): exact order/policy/enable round-trip, arbitrary interleaving stays
-  possible.
+**2. How the text carries policy** (user-approved option, revised S31)
+- A. One line = `rule = policy` (canonical; `->` also accepted), policy optional and
+  defaulting to `proxy` (chosen): exact order/policy/enable round-trip, arbitrary
+  interleaving stays possible. `=` is one unshifted key; a separator is only
+  recognized when a policy word follows it, so `regex:^a=b$` still parses as a rule.
 - B. Throne's three boxes (Proxy/Direct/Block): visually identical to Throne, but
   the order between boxes is fixed, so `direct` exceptions above a broader `proxy`
   rule silently stop matching. Rejected: silent semantic change.
@@ -88,28 +89,32 @@ Pick A.
 
 ### Text grammar (authoritative)
 ```
-# комментарий-выключка? нет: '#' = правило выключено
 // комментарий (не сохраняется)
-ruleset:geosite-youtube -> proxy
+ruleset:geosite-youtube = proxy
 keyword:example.com
-# ruleset:geosite-category-ads-all -> block      ← disabled
+# ruleset:geosite-category-ads-all = block      ← disabled
 ```
 Parse rules, in order per line (1-based line numbers in errors):
 1. Strip a leading UTF-8 BOM from the whole text, `\r` and surrounding whitespace per line.
 2. Empty line → skip. Line starting with `//` → comment, skip.
 3. Line starting with `#` → disabled (`Enable=false`), then strip `#` and trim;
    a `#` with nothing after it is skipped like an empty line.
-4. Last occurrence of `->` in the line = policy separator (accepted with or without
-   surrounding spaces). Right side trimmed and lower-cased; must pass `validPolicy`,
-   otherwise error `строка N: после "->" ожидается политика proxy/direct/block,
-   получено "…"`. Lines without `->` default to `policy = proxy`.
+4. Policy separator: the last `=` **or** `->`, but only when everything after it up to
+   end-of-line is exactly a policy (`proxy`/`direct`/`block`, case-insensitive).
+   `=` is canonical (one key, no Shift); `->` is accepted for pasted lists.
+   - `=` with a valid policy tail → separator (`domain:x=proxy` works too).
+   - `=` with a non-policy tail and spaces around it (` = `) → error
+     `строка N: после "=" ожидается политика …` (a typo must not become a useless rule).
+   - otherwise `=` stays inside the rule (`regex:^a=b$`, `keyword:a=b`).
+   - `->` without a policy tail → error `строка N: после "->" ожидается политика …`.
+   - no separator → `policy = proxy`.
 5. Left side (the rule) is `normalizeRule`d (bare `geosite-x` → `ruleset:geosite-x`)
    and must pass `validateRule`; otherwise error `строка N: не удалось разобрать
    правило "…"` plus the list of accepted prefixes.
-6. A `->` with an empty left side is an error (empty rule).
+6. An empty left side before a separator is an error (empty rule).
 Duplicates are kept as typed (the row editor allows them too). No inline comments.
 
-Format is the inverse, `fmt.Fprintf(b, "%s%s -> %s\n", prefix, rule, policy)` with
+Format is the inverse, `fmt.Fprintf(b, "%s%s = %s\n", prefix, rule, policy)` with
 `# ` for disabled rules; an empty or invalid policy is written as `proxy`
 (defensive, for drafts built by older code), an empty `rule` is skipped.
 
@@ -146,17 +151,18 @@ DOM (routing card): wrap the title in `.card-head` and add the toggle button
 the Save row and the `<details>` help stay visible.
 
 Flow:
-- **Enter text mode** (`toggleRoutingTextMode`): `text = await App.RulesetsToText(routingDraft)`
-  (formats the *draft*, unsaved rows included) → fill `#rr-text`, hide
-  `#rr-input-row` + `#ruleset-list`, show `#rr-text-wrap`; toggle label becomes
-  «Применить», secondary `#btn-rules-text-cancel` («Отменить правку») appears.
+- **Single toggle** (`#btn-rules-text`, `toggleRoutingTextMode`): in list mode it says
+  «Текст»; clicking formats the *draft* (`App.RulesetsToText`) into `#rr-text`, hides
+  `#rr-input-row` + `#ruleset-list`, shows `#rr-text-wrap`, and the label becomes
+  **«Список»**. There is no separate Apply/Cancel button (user decision): clicking
+  «Список» parses and applies, and on a parse error stays in text mode with the error.
   Toggle is disabled while `routingTextBusy` (double-click guard).
-- **Apply / back to list**: `res = await App.RulesetsFromText(value)`.
+- **Back to list**: `res = await App.RulesetsFromText(value)`.
   `res.error` → show `#rr-text-error`, stay in text mode, keep the text untouched.
   Success → `routingDraft = res.rules`, `renderRoutingList()`, refresh
   `GetRulesetStatus()` → `updateRoutingStatus`, hide text wrap, show list.
-  Cancelling instead of applying discards the text with no draft change — this is
-  the escape hatch when the text does not parse.
+  No escape hatch: the only ways out of unparseable text are fixing it or clearing
+  the field (clearing applies an empty rule list — conscious user decision, S31).
 - **Save** (`saveRoutingRules`): if `routingTextMode`, run the same parse first and
   abort with the error box + toast on failure; otherwise unchanged. Save stays in
   text mode and does not rewrite the textarea.
@@ -168,8 +174,9 @@ Flow:
 Autocomplete in `#rr-text`:
 - `tokenAtCaret()` = text from the caret back to the previous whitespace/newline
   (empty token = caret right after whitespace/newline).
-- On `input`/`click`/`keyup`/`scroll`: build items — token after `->` on the current
-  line → only `proxy`/`direct`/`block` (a rule cannot follow `->`); token empty →
+- On `input`/`click`/`keyup`/`scroll`: build items — token right after a separator
+  (`=` or `->` plus optional spaces) on the current line → only `proxy`/`direct`/`block`
+  (a rule cannot follow a separator); token empty →
   popup closes while typing (focus/click shows inline examples, like `#rr-new`);
   token matching `^ruleset:` (any case) → groups filtered by the part after the
   prefix, insert `ruleset:<group>`; token starting `geosite-`/`geoip-` → groups
@@ -196,20 +203,20 @@ gap handles the title/toggle row.
 | # | Case | Expected behavior | Covered by |
 |---|---|---|---|
 | 1 | empty text / only blank lines | 0 rules, no error | [x] covered: `TestParseRulesetsText` / пустой текст, / только пустые строки |
-| 2 | invalid rule or policy | error with 1-based line number, text untouched | [x] covered: `TestParseRulesetsTextErrors` (7 cases incl. line-number case) |
-| 3 | `->` with empty left side / dangling `#` | empty left = error; dangling `#` skipped | [x] covered: `…Errors`/ пустое правило перед стрелкой; `…` / одинокая решётка |
+| 2 | invalid rule or policy | error with 1-based line number, text untouched | [x] covered: `TestParseRulesetsTextErrors` (10 cases incl. line-number, `=` and `->` policy errors) |
+| 3 | empty left side / dangling `#` | empty left = error; dangling `#` skipped | [x] covered: `…Errors`/ пустое правило перед стрелкой, / перед =; `…` / одинокая решётка |
 | 4 | CRLF, BOM, NBSP-indented, trailing spaces | parsed identically | [x] covered: `/BOM и CRLF`, `/неразрывный пробел по краям`, `/отступы и пробелы` |
 | 5 | bare `geosite-x` / `geoip-x` | normalized to `ruleset:…` | [x] covered: `/голая группа нормализуется в ruleset:` |
-| 6 | policy in upper case (`-> PROXY`) | accepted, stored lower-case | [x] covered: `/политика в верхнем регистре` |
-| 7 | no `->` on a line | policy = proxy | [x] covered: `/встроенное правило без политики` |
+| 6 | policy in upper case (`= PROXY`) | accepted, stored lower-case | [x] covered: `/политика в верхнем регистре` |
+| 7 | no separator on a line | policy = proxy | [x] covered: `/встроенное правило без политики` |
 | 8 | `#` disabled rule | round-trips as disabled (`# …` on format) | [x] covered: `TestRulesetsTextRoundTrip` |
 | 9 | `//` comment / inline note | comment dropped, rule lines unaffected | [x] covered: `/комментарии пропускаются` |
-| 10 | `->` inside a regex rule | last `->` is always the separator: a non-policy tail is rejected with the policy-hint error; a policy-word tail (`regex:a->block`) is absorbed as the policy (documented contract, `TestParseRulesetsTextPolicyTailIsAbsorbed`) | [x] covered: `/-> внутри правила перед политикой` + `Test…PolicyTailIsAbsorbed` |
+| 10 | separator characters inside a rule | only a separator whose tail is exactly a policy splits; `=` inside a regex/keyword stays in the rule; a spaced ` = ` with a bad policy is an error; a policy-word tail (`regex:a=block`) is absorbed (documented contract) | [x] covered: `/= внутри регулярки…`, `/keyword с =…`, `/неизвестная политика после =`, `Test…PolicyTailIsAbsorbed` |
 | 11 | duplicate rules | kept in order, no dedupe | [x] covered: `/дубликаты сохраняются в порядке` |
-| 12 | rapid double toggle / double Apply | `routingTextBusy` guard, one round trip | [x] reason: both entry points return early while busy and disable the toggle button; no automated JS harness |
+| 12 | rapid double toggle | `routingTextBusy` guard, one round trip | [x] reason: both entry points return early while busy and disable the toggle button; no automated JS harness |
 | 13 | binding call rejects | error box, text and draft unchanged | [x] reason: `parseRoutingText` try/catch writes the box and returns `{ok:false}` before any draft assignment |
 | 14 | Save in text mode with invalid text | parse first, no `SetRulesets` call | [x] reason: `saveRoutingRules` returns before building `configs` |
-| 15 | Cancel with unparseable text | draft untouched, back to list | [x] reason: `cancelRoutingTextMode` only clears the textarea then calls `setRoutingTextMode(false)` |
+| 15 | (removed) cancel with unparseable text | n/a: single toggle, no cancel button (user decision S31) — the only exits are fixing the text or clearing the field | [x] struck: cancel removed |
 | 16 | autocomplete: no matches / huge match set | popup hidden / capped at 40 items | [x] reason: `items.length === 0` closes; `MAX_GROUPS = 40` stops group collection |
 | 17 | autocomplete insert mid-line | only the token before the caret replaced | [x] reason: `applyRoutingTextSuggestion` splices `[tokenStart, caret)` only |
 | 18 | policy `""` in an existing config | formatted as `proxy` (no invalid text) | [x] covered: `TestRulesetsToTextDefensive` |
@@ -220,9 +227,9 @@ gap handles the title/toggle row.
   enabled/disabled), defaults, normalization, CRLF/BOM/comment handling, every error
   case with its line number, empty input, case-insensitive policy, defensive format.
 - `go test ./...`, `go vet ./...`, `go build ./...`; `node --check frontend/main.js`.
-- Manual: list → text → edit → apply → save → reopen tab (and the same with an
-  invalid line) — **cannot be automated on this host**; recorded in the journal and
-  handed to the user.
+- Manual: list → «Текст» → edit → «Список» → save (and the same with an invalid
+  line, plus clearing the field) — **cannot be automated on this host**; recorded in
+  the journal and handed to the user.
 
 ## Migration / rollout
 n/a — no persisted format changes: `Config.Rulesets` stays `[]RulesetConfig`, the
@@ -233,21 +240,28 @@ only persisted state is the normal rules list.
 | Slice | Delivers | Green when |
 |---|---|---|
 | 1 | `ruleset_text.go` + `ruleset_text_test.go` + App bindings + regenerated `frontend/wailsjs` | `go test ./...`, `go vet ./...`, `go build ./...` |
-| 2 | HTML/CSS: card head, toggle, cancel, textarea, hint, error box | build passes, `node --check` |
-| 3 | JS: mode toggle, apply/cancel, save-path parse, status refresh | build passes; manual UX review |
+| 2 | HTML/CSS: card head, toggle, textarea, hint, error box | build passes, `node --check` |
+| 3 | JS: mode toggle, apply path, save-path parse, status refresh | build passes; manual UX review |
 | 4 | Autocomplete popup (token, caret position, keyboard, insertion) | `node --check` + manual review |
 | 5 | Full suite, diff review (fresh-eyes subagent), docs/state | all checks green |
 
 ## Deviations (Builder appends here during build)
+- **Single toggle, no cancel (user decision, S31 follow-up):** the header has one button
+  («Текст» ↔ «Список»); «Отменить правку» was removed. Unparseable text keeps you in
+  text mode; the exit is fixing it or clearing the field (which applies an empty list).
+- **`=` is the canonical separator, `->` is still accepted (user decision, S31):** one
+  unshifted key; the parser splits only when the tail is exactly a policy, so `=`
+  inside `regex:`/`keyword:` stays in the rule (`splitRulePolicy` in ruleset_text.go).
 - Autocomplete on a policy token offers only `proxy`/`direct`/`block` instead of group
-  names (review: inserting a group after `->` always produced a parse error).
+  names (review: inserting a group after a separator always produced a parse error).
 - Popup on an empty token: closes while typing, shows inline examples on focus/click
   (`#rr-new`-like discovery). The design's "empty → inline examples" is the focus path.
 - Suggestion clicks `preventDefault()` the `mousedown` and read `data-value` from the
   element, so a slow click cannot no-op after the 150 ms blur timer (review).
 - `loadRoutingTab` re-formats `#rr-text` when it reloads a draft (config import), so
-  «Применить» cannot overwrite imported rules with stale text (review).
+  «Список» cannot overwrite imported rules with stale text (review).
 - Save disables its button before the async parse, closing the double-click window.
-- Policy-word tails are absorbed as policy (`regex:a->block` → rule `regex:a`); covered
+- Policy-word tails are absorbed as policy (`regex:a=block` → rule `regex:a`); covered
   by an explicit contract test rather than left implicit.
-- `TestParseRulesetsText` gained NBSP, `->`-inside-rule and 1500-rule round-trip cases.
+- `TestParseRulesetsText` gained NBSP, separator-inside-rule, `=` cases and a
+  1500-rule round-trip.

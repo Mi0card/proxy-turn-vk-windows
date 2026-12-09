@@ -7,9 +7,10 @@
   `[]RulesetConfig`, never a second storage format: formatting/parsing live in Go
   (`ruleset_text.go`, reusing `normalizeRule`/`validateRule`/`validPolicy`) behind
   `App.RulesetsToText`/`RulesetsFromText`, so the grammar cannot drift and errors carry
-  line numbers. `#` = disabled rule, `//` = comment (dropped on parse), the LAST `->`
-  is the policy separator (default proxy) — a policy-word tail inside a rule is absorbed.
-  (S31, design 007.)
+  line numbers. `#` = disabled rule, `//` = comment (dropped on parse). Separator = the
+  last `=` (canonical, one unshifted key) or `->`, recognized only when a policy word
+  follows it, so `=` inside regex/keyword stays in the rule; default proxy. One toggle
+  button, no separate apply/cancel. (S31, design 007.)
 
 - D32 2026-12-09 [peer, dns] VPS addresses are normalised once in `startTunnelLocked` (and by
   qwdtt links): an explicit port wins, a bare host/IPv4/IPv6 gets 56000, IPv6 is bracketed by

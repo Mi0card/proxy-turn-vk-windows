@@ -1346,7 +1346,7 @@ async function loadRoutingTab() {
   populateRuleOptions(groups);
   if (routingTextMode) {
     // Импорт/перечитывание конфига заменил драфт: текст обязан показать новый
-    // драфт, иначе «Применить» перезапишет импортированные правила старым текстом.
+    // драфт, иначе «Список» перезапишет импортированные правила старым текстом.
     await refreshRoutingTextValue();
   }
 }
@@ -1388,21 +1388,20 @@ function addRoutingRule() {
 
 // ── Текстовый режим правил ───────────────────────────────────────────────
 
-// Переключает карточку правил между списком и текстом.
+// Переключает карточку правил между списком и текстом (одна кнопка:
+// «Текст» → «Список»; «Список» проверяет текст и применяет его).
 function setRoutingTextMode(on) {
   routingTextMode = on;
   const inputRow = document.getElementById('rr-input-row');
   const list = document.getElementById('ruleset-list');
   const wrap = document.getElementById('rr-text-wrap');
   const btn = document.getElementById('btn-rules-text');
-  const cancel = document.getElementById('btn-rules-text-cancel');
   if (inputRow) inputRow.style.display = on ? 'none' : '';
   if (list) list.style.display = on ? 'none' : '';
   if (wrap) wrap.style.display = on ? '' : 'none';
-  if (cancel) cancel.style.display = on ? '' : 'none';
   if (btn) {
     btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    setBtnLabel(btn, on ? 'Применить' : 'Текст');
+    setBtnLabel(btn, on ? 'Список' : 'Текст');
     btn.title = on
       ? 'Проверить текст и вернуться к списку правил'
       : 'Редактировать все правила одним текстом (по одному в строке)';
@@ -1476,15 +1475,6 @@ async function applyRoutingText() {
     routingTextBusy = false;
     if (btn) btn.disabled = false;
   }
-}
-
-// Отбрасывает правки текста и возвращает список (аварийный выход из текста,
-// который не разбирается).
-function cancelRoutingTextMode() {
-  if (routingTextBusy) return;
-  const ta = document.getElementById('rr-text');
-  if (ta) ta.value = '';
-  setRoutingTextMode(false);
 }
 
 async function refreshRoutingStatus() {
@@ -1561,19 +1551,19 @@ function routingTextToken(ta) {
   return { start: caret - text.length, end: caret, text };
 }
 
-// Политики для подсказки в позиции после "->".
+// Политики для подсказки в позиции после разделителя ("=" или "->").
 const ROUTING_TEXT_POLICIES = ['proxy', 'direct', 'block'];
 
 // Группы geosite/geoip и встроенные примеры — те же подсказки, что у #rr-new,
 // но в текст вставляется каноническая форма ruleset:<группа>.
-// После "->" подсказываем только политики: иначе выбранная группа превратила
-// бы строку в невалидную.
+// После разделителя подсказываем только политики: иначе выбранная группа
+// превратила бы строку в невалидную.
 function routingTextSuggestItems(token, inPolicyPosition) {
   const typed = (token || '').toLowerCase();
   if (inPolicyPosition) {
     return ROUTING_TEXT_POLICIES
       .filter(p => !typed || p.startsWith(typed))
-      .map(p => ({ value: p, prefix: '->', label: p }));
+      .map(p => ({ value: p, prefix: '=', label: p }));
   }
 
   const groups = state.rulesetGroups || { geosite: [], geoip: [] };
@@ -1607,10 +1597,10 @@ function showRoutingTextSuggest(allowEmpty) {
   if (!ta || !box) return;
   const token = routingTextToken(ta);
   if (!token.text && !allowEmpty) { closeRoutingTextSuggest(); return; }
-  // Позиция после "->" на текущей строке = ввод политики, а не правила.
+  // Позиция после разделителя ("=" или "->") = ввод политики, а не правила.
   const before = ta.value.slice(0, token.start);
   const lineStart = before.lastIndexOf('\n') + 1;
-  const inPolicyPosition = before.slice(lineStart).includes('->');
+  const inPolicyPosition = /(->|=)\s*$/.test(before.slice(lineStart));
   const items = routingTextSuggestItems(token.text, inPolicyPosition);
   if (!items.length) { closeRoutingTextSuggest(); return; }
   ruleTextSuggest.items = items;
@@ -2808,6 +2798,9 @@ WireGuard / RAW over VK TURN — туннель через звонки VK
     ruleset:geoip-private       → direct
   Правила можно вводить без префикса "ruleset:"
   (geosite-... / geoip-...) — он добавляется автоматически.
+  Текстовая правка: кнопка «Текст» в карточке правил открывает весь
+    список текстом — одна строка на правило: правило = политика
+    (можно и ->), # в начале — правило выключено, // — комментарий.
   Политики: block (заблокировать),
     direct (напрямую в обход туннеля),
     proxy (через туннель).

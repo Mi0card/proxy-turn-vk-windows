@@ -9,12 +9,13 @@ import (
 //
 // Одна строка — одно правило:
 //
-//	ruleset:geosite-youtube -> proxy
+//	ruleset:geosite-youtube = proxy
 //	keyword:example.com
-//	# ruleset:geosite-category-ads-all -> block   (правило выключено)
-//	// комментарий                                (в правила не попадает)
+//	# ruleset:geosite-category-ads-all = block   (правило выключено)
+//	// комментарий                               (в правила не попадает)
 //
-// Политика после "->" необязательна (по умолчанию proxy). Порядок строк —
+// Политика после "=" необязательна (по умолчанию proxy); "->" тоже
+// понимается — для вставленных из старых заметок списков. Порядок строк —
 // порядок правил: первое совпадение выигрывает, поэтому текст обязан
 // сохранять порядок, политику и признак «выключено» без потерь.
 //
@@ -38,7 +39,7 @@ func rulesetsToText(configs []RulesetConfig) string {
 			b.WriteString("# ")
 		}
 		b.WriteString(rule)
-		b.WriteString(" -> ")
+		b.WriteString(" = ")
 		b.WriteString(policy)
 		b.WriteString("\n")
 	}
@@ -66,23 +67,9 @@ func parseRulesetsText(text string) ([]RulesetConfig, string) {
 			}
 		}
 
-		rule := line
-		policy := PolicyProxy
-		// Последнее "->" — разделитель политики: правило вида regex:a->b
-		// остаётся целым, если после него указана политика.
-		if idx := strings.LastIndex(line, "->"); idx >= 0 {
-			rawPolicy := strings.TrimSpace(line[idx+2:])
-			normalized := strings.ToLower(rawPolicy)
-			if !validPolicy(normalized) {
-				return nil, fmt.Sprintf(
-					"строка %d: после \"->\" ожидается политика proxy, direct или block, получено %q",
-					lineNo, rawPolicy)
-			}
-			rule = strings.TrimSpace(line[:idx])
-			if rule == "" {
-				return nil, fmt.Sprintf("строка %d: пустое правило перед \"->\"", lineNo)
-			}
-			policy = normalized
+		rule, policy, lineErr := splitRulePolicy(line)
+		if lineErr != "" {
+			return nil, fmt.Sprintf("строка %d: %s", lineNo, lineErr)
 		}
 
 		rule = normalizeRule(rule)
@@ -95,4 +82,56 @@ func parseRulesetsText(text string) ([]RulesetConfig, string) {
 		out = append(out, RulesetConfig{Rule: rule, Policy: policy, Enable: enabled})
 	}
 	return out, ""
+}
+
+// splitRulePolicy отделяет правило от политики. Канонический разделитель —
+// "=", совместимости ради понимается и "->".
+//
+// Разделителем считается последнее вхождение, после которого до конца строки
+// стоит ровно политика. Поэтому "=" внутри регулярки ((?=…), [,=]) остаётся
+// частью правила, а "=" с пробелами и нераспознанной политикой — ошибка.
+func splitRulePolicy(line string) (rule, policy, errMsg string) {
+	arrow := strings.LastIndex(line, "->")
+	eq := strings.LastIndex(line, "=")
+	arrowPolicy := ""
+	if arrow >= 0 {
+		arrowPolicy = strings.ToLower(strings.TrimSpace(line[arrow+2:]))
+	}
+
+	// "=" стоит позже "->" — он и решает, если после него политика.
+	if eq > arrow {
+		eqPolicy := strings.ToLower(strings.TrimSpace(line[eq+1:]))
+		if eqPolicy == "" {
+			return "", "", "пустая политика после \"=\""
+		}
+		if validPolicy(eqPolicy) {
+			rule = strings.TrimSpace(line[:eq])
+			if rule == "" {
+				return "", "", "пустое правило перед \"=\""
+			}
+			return rule, eqPolicy, ""
+		}
+		// Канонический формат пишется с пробелами: " = " — если политика
+		// не распознана, это ошибка, а не часть правила.
+		if strings.Contains(line, " = ") {
+			return "", "", fmt.Sprintf(
+				"после \"=\" ожидается политика proxy, direct или block, получено %q",
+				strings.TrimSpace(line[eq+1:]))
+		}
+	}
+
+	if arrow >= 0 {
+		if !validPolicy(arrowPolicy) {
+			return "", "", fmt.Sprintf(
+				"после \"->\" ожидается политика proxy, direct или block, получено %q",
+				strings.TrimSpace(line[arrow+2:]))
+		}
+		rule = strings.TrimSpace(line[:arrow])
+		if rule == "" {
+			return "", "", "пустое правило перед \"->\""
+		}
+		return rule, arrowPolicy, ""
+	}
+
+	return line, PolicyProxy, ""
 }
