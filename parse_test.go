@@ -85,6 +85,7 @@ func TestParseQwdttDefaultsAndVariants(t *testing.T) {
 	}{
 		{"qwdtt://config?peer=h", "QR Профиль", "h:56000", "9", "127.0.0.1:9000"},
 		{"qwdtt://config?peer=8.8.8.8:7000", "QR Профиль", "8.8.8.8:7000", "9", "127.0.0.1:9000"},
+		{"qwdtt://config?peer=2001:db8::1", "QR Профиль", "[2001:db8::1]:56000", "9", "127.0.0.1:9000"},
 		{"qwdtt://config?peer=h&port=0", "", "", "", ""},
 		{"qwdtt://config?peer=h&workers=0", "", "", "", ""},
 		{"qwdtt://config?peer=h&workers=abc", "", "", "", ""},

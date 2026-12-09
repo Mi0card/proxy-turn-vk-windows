@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Проверяет, что строки соединений ("→ ") буферизуются, а не эмитятся сразу.
 // Без коалесинга socksLog дёргал бы runtime.EventsEmit на каждую строку.
@@ -57,5 +60,32 @@ func TestParseGpuDisabled(t *testing.T) {
 					tc.json, gotDisabled, gotSet, tc.wantDisabled, tc.wantSet)
 			}
 		})
+	}
+}
+
+// dnsOverride keeps only addresses the IPv4-only netstack can reach. An all-IPv6
+// list must fall back to the server DNS (nil override) and warn once per start.
+func TestDNSOverrideDropsIPv6(t *testing.T) {
+	var logs []string
+	logf := func(msg, lv string) { logs = append(logs, lv+": "+msg) }
+
+	if v4 := dnsOverrideWith("1.1.1.1,2606:4700:4700::1111", logf); len(v4) != 1 || v4[0].String() != "1.1.1.1" {
+		t.Fatalf("смешанный список = %v, ожидался [1.1.1.1]", v4)
+	}
+	if len(logs) != 1 || !strings.Contains(logs[0], "2606:4700:4700::1111") {
+		t.Fatalf("ожидалось одно предупреждение с IPv6-адресом, получено %v", logs)
+	}
+
+	logs = nil
+	if v4 := dnsOverrideWith("2606:4700:4700::1111", logf); len(v4) != 0 {
+		t.Fatalf("только IPv6 = %v, ожидался nil (DNS сервера)", v4)
+	}
+	if len(logs) != 2 || !strings.Contains(logs[1], "DNS сервера") {
+		t.Fatalf("ожидалось предупреждение о DNS сервера, получено %v", logs)
+	}
+
+	logs = nil
+	if v4 := dnsOverrideWith("", logf); len(v4) != 0 || len(logs) != 0 {
+		t.Fatalf("пустой список = %v, логи %v; ожидался nil без предупреждений", v4, logs)
 	}
 }

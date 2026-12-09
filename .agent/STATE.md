@@ -1,15 +1,13 @@
 # State — the single source of "now". Rewritten IN FULL at every session END. Cap: 40 lines.
 <!-- History belongs in journal/. Contradicts git log/journal? Trust git, note the crash there. -->
 
-Session: 29
+Session: 30
 Focus: WinDTT — Wails GUI client for a WireGuard/RAW-over-VK-TURN tunnel (proxies, routing, VPS deploy)
-Active: none. S29: engine synced to upstream v1.5.1; local go_client layer rebased (raw mode,
-        Windows listen/tun_fd, RAWCONF); VK Teams auth added as default (no login/call links,
-        teams_creds.json cache, workers 9..54); VK account/anonymous remain selectable; unified
-        audio+video obfs option added; AppVersion 0.3.7; build.ps1 green; -n hint moved under input.
-Next: (1) live Windows smoke: VK Teams connect on a VPS redeployed with the v1.5.1 server, then
-      unified video; (2) verify the scheduled sync PR stays clean (pushed d8e158c);
-      (3) macOS run-check + CI build.
+Active: none. S30: design 006 shipped — IPv6 handling for VPS addresses (connect + deploy) and
+        IPv6 DNS entries dropped with a warning; tests/vet/build green; changes uncommitted.
+Next: (1) commit S30, then a live dual-stack smoke ([v6] deploy, hostname connect, mixed DNS);
+      (2) live Windows smoke: VK Teams on a v1.5.1 VPS + unified video; (3) macOS run-check + CI;
+      (4) maintenance due: archive stale DECISIONS (active section is over the 50-line cap).
 Blocked: live VK/VPS and macOS checks unavailable on this host
 
 ## Watch-outs (≤5 — things the next session must know; prune ruthlessly)
@@ -23,17 +21,20 @@ Blocked: live VK/VPS and macOS checks unavailable on this host
   still carries `-mode raw`, RAWCONF + bound localPort, and Windows listen/tun_fd fallbacks.
   Upstream still does not compile on Windows — never drop the layer.
 - RAW is NOT TUN on desktop: `raw.go` builds a gvisor netstack and pumps raw IP over UDP to
-  go_client `-mode raw`; VPS must run `-listen-raw` (deploy uses WDTT_RAW_PORT=56003).
+  go_client `-mode raw`; VPS must run `-listen-raw` (deploy uses WDTT_RAW_PORT=56003). IPv6 stays
+  address-only: `peeraddr.go` normalizes VPS addresses, IPv6 DNS entries are dropped, the
+  tunnel/server remain IPv4 (I29).
 - `App.TunnelStart` / `startTunnelLocked` / `startTunnelIfAllowed` still carry connMode, rawPort,
   vkAuth, accountPerHash, vkCredsFile — update all restart paths together (restartTunnel,
   restartAfterExit, wake). Async tails must use withTunnelGen.
 
 ## Recently shipped (≤3 one-liners; anything older lives in the journal)
+- S30: design 006 IPv6 addressing + DNS safety — `peeraddr.go` (connect/deploy, default :56000),
+  deploy via `net.JoinHostPort`, IPv6 DNS dropped with a warning; I29 tracks real IPv6 traffic.
 - S29: upstream v1.5.1 + VK Teams default + unified obfs option + rebased local layer; AppVersion
   0.3.7; Wails/CLI v2.16.0 + root Go 1.25.0; committed/pushed as d8e158c.
-- S28: upstream v1.4.6 + RAW desktop mode + VK account auth + VK call generation/liveness/replace.
-- S27: v0.3.4 stop-priority gate + unified app shutdown (D25, I23).
 
 ## Recently audited (cleared — stop re-litigating)
-- S29: independent hostile review of the Teams/unified diff (findings fixed same session).
+- S30: hostile subagent review of the IPv6/DNS diff; P2s fixed (`::`/unspecified accepted, host
+  validation bypass in the SplitHostPort branch); re-verified tests/vet/build.
 - S26/S27 recovery findings fixed and covered by stop_test.go/tunnel_gen_test.go; don't re-audit.

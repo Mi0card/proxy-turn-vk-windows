@@ -606,6 +606,20 @@ func ParseDNSOverride(s string) []netip.Addr {
 	return out
 }
 
+// effectiveDNSOverride separates the configured DNS servers into addresses the
+// IPv4-only netstack can reach and IPv6 entries that would silently time out.
+// IPv4-mapped IPv6 (::ffff:a.b.c.d) counts as IPv4.
+func effectiveDNSOverride(raw string) (v4, dropped []netip.Addr) {
+	for _, a := range ParseDNSOverride(raw) {
+		if a.Unmap().Is4() {
+			v4 = append(v4, a.Unmap())
+			continue
+		}
+		dropped = append(dropped, a)
+	}
+	return v4, dropped
+}
+
 // parseProxyAuth читает Proxy-Authorization заголовок (Basic).
 // Браузеры используют Proxy-Authorization для прокси, а не Authorization.
 func parseProxyAuth(r *http.Request) (user, pass string, ok bool) {

@@ -64,3 +64,7 @@ windows; VK account TURN credentials are fetched with the VK API and injected th
 - Slow first connect (~10s) → gvisor netstack DNS (wireguard tun/netstack tun.go `tryOneName`) walks
   Config.DNS SEQUENTIALLY, 5s each, twice; a dead server in the `dns` list costs ~5s on EVERY fresh
   hostname (tcp itself is fine). proxy.go bypasses it with a parallel resolver+cache — keep that path.
+- Tunnel is IPv4-only end to end (server `Address x/32`, `AllowedIPs 0.0.0.0/0`, listens on 0.0.0.0;
+  RAW assigns IPv4): IPv6 targets and IPv6 DNS servers cannot work. IPv6 is handled only as an
+  *address*: normalised in startTunnelLocked (default :56000), deploy via net.JoinHostPort, IPv6 DNS
+  entries dropped with a warning (dnsOverride).

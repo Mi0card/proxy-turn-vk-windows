@@ -247,6 +247,32 @@ func TestParseDNSOverride(t *testing.T) {
 	}
 }
 
+func TestEffectiveDNSOverride(t *testing.T) {
+	cases := []struct {
+		in          string
+		wantV4      int
+		wantDropped int
+	}{
+		{"", 0, 0},
+		{"1.1.1.1,8.8.8.8", 2, 0},
+		{"1.1.1.1,2606:4700:4700::1111", 1, 1},
+		{"2606:4700:4700::1111", 0, 1},
+		{"not-an-ip", 0, 0},
+		{"::ffff:1.2.3.4", 1, 0}, // IPv4-mapped IPv6 is reachable
+	}
+	for _, c := range cases {
+		v4, dropped := effectiveDNSOverride(c.in)
+		if len(v4) != c.wantV4 || len(dropped) != c.wantDropped {
+			t.Errorf("effectiveDNSOverride(%q) = v4 %v, dropped %v; ожидалось %d/%d",
+				c.in, v4, dropped, c.wantV4, c.wantDropped)
+		}
+	}
+	// IPv4-mapped IPv6 must reach the netstack as plain IPv4.
+	if v4, _ := effectiveDNSOverride("::ffff:1.2.3.4"); len(v4) != 1 || v4[0].String() != "1.2.3.4" {
+		t.Errorf("effectiveDNSOverride(::ffff:1.2.3.4) = %v, ожидался [1.2.3.4]", v4)
+	}
+}
+
 // ── Общие helper'ы проксирования (I16/I21) ───────────────────────────────────
 
 func TestCopyHeader(t *testing.T) {

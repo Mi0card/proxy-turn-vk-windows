@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -825,6 +826,29 @@ func (a *App) getCfg() Config {
 	return a.cfg
 }
 
+// dnsOverride returns the user's DNS list in the form the IPv4-only netstack can
+// use. IPv6 servers are dropped with one warning (mixed lists keep working); if
+// nothing usable remains, the tunnel falls back to the server-provided DNS.
+func (a *App) dnsOverride() []netip.Addr {
+	return dnsOverrideWith(a.getCfg().DNS, a.log)
+}
+
+// dnsOverrideWith is dnsOverride with an injectable logger: a.log is a no-op
+// without the Wails context, so the warning behavior is tested through this seam.
+func dnsOverrideWith(raw string, logf func(msg, lv string)) []netip.Addr {
+	v4, dropped := effectiveDNSOverride(raw)
+	if logf == nil {
+		return v4
+	}
+	if len(dropped) > 0 {
+		logf(fmt.Sprintf("   DNS: IPv6-серверы пропущены (%v) — туннель IPv4-only", dropped), "warn")
+	}
+	if len(v4) == 0 && len(dropped) > 0 {
+		logf("   DNS: используется DNS сервера", "dim")
+	}
+	return v4
+}
+
 func (a *App) GetConfig() Config {
 	return a.getCfg()
 }
@@ -1088,23 +1112,11 @@ func parseQwdttLink(link string) (name, peer, hashes, secret, listen string, wor
 		}
 		port = p
 	}
-	peer = ensurePeerPort(peer, qwdttDefaultDtlsPort)
+	peer, err = normalizePeerAddr(peer, strconv.Itoa(qwdttDefaultDtlsPort))
+	if err != nil {
+		return "", "", "", "", "", 0, false
+	}
 	return name, peer, hashes, secret, fmt.Sprintf("127.0.0.1:%d", port), workers, true
-}
-
-// ensurePeerPort добавляет defaultPort к peer без явного числового порта
-// (аналог PeerAddress.ensurePort в Android). IPv6 без скобок обрабатывается.
-func ensurePeerPort(peer string, defaultPort int) string {
-	peer = strings.TrimSpace(peer)
-	if peer == "" {
-		return peer
-	}
-	if host, port, err := net.SplitHostPort(peer); err == nil {
-		if p, err := strconv.Atoi(port); err == nil && p >= 1 && p <= 65535 {
-			return net.JoinHostPort(host, port)
-		}
-	}
-	return net.JoinHostPort(strings.Trim(peer, "[]"), strconv.Itoa(defaultPort))
 }
 
 // shellQuote экранирует строку для безопасной передачи в shell
@@ -1473,6 +1485,12 @@ func (a *App) startTunnelLocked(
 		if err != nil {
 			return "RAW: " + err.Error()
 		}
+	} else {
+		var err error
+		peerAddr, err = normalizePeerAddr(srv, strconv.Itoa(qwdttDefaultDtlsPort))
+		if err != nil {
+			return "VPS: " + err.Error()
+		}
 	}
 
 	vk, totalN := resolveTunnelStart(vk, n, vkAuth, accountPerHash)
@@ -1546,6 +1564,11 @@ func (a *App) startTunnelLocked(
 	}
 	a.log("$ "+a.clientExe+" "+strings.Join(safeArgs, " "), "dim")
 	a.log(fmt.Sprintf("   PID %d", cmd.Process.Pid), "dim")
+	if h, _, err := net.SplitHostPort(peerAddr); err == nil {
+		if ip, err := netip.ParseAddr(h); err == nil && ip.Unmap().Is6() {
+			a.log("   IPv6 VPS: нужен IPv6-relay от VK — при ошибке подключения используйте IPv4-адрес.", "warn")
+		}
+	}
 
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "tunnel:status", map[string]interface{}{
@@ -1627,7 +1650,7 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 				a.log("   [RAW] "+err.Error(), "warn")
 				continue
 			}
-			dns := ParseDNSOverride(a.getCfg().DNS)
+			dns := a.dnsOverride()
 			a.log(fmt.Sprintf("   [RAW] ip=%s mtu=%d udp=%s", cfg.IP, cfg.MTU, cfg.Listen), "info")
 			go func() {
 				err := StartRawTunnel(cfg, dns, gen)
@@ -1794,7 +1817,7 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 					if a.ctx != nil && a.tunnelGenCurrent(gen) {
 						runtime.EventsEmit(a.ctx, "tunnel:wgconfig", conf)
 					}
-					dns := ParseDNSOverride(a.getCfg().DNS)
+					dns := a.dnsOverride()
 					// Поднимаем WireGuard userspace для прокси. Поколение
 					// проверяет StartWGTunnel под wgTun.mu — конфиг старого
 					// процесса не заменит устройство нового.
@@ -2793,7 +2816,10 @@ func (a *App) DeployGetFingerprint(ip, port string) FingerprintResult {
 		Timeout: 10 * time.Second,
 	}
 
-	addr := fmt.Sprintf("%s:%d", ip, portN)
+	addr, err := deployHostPort(ip, strconv.Itoa(portN))
+	if err != nil {
+		return FingerprintResult{Error: err.Error()}
+	}
 	c, _ := ssh.Dial("tcp", addr, config)
 	if c != nil {
 		c.Close()
@@ -2830,8 +2856,14 @@ func (a *App) DeployRun(ip, port, user, pwd, wgPort, wdttPort, rawPort, tunnelPw
 		a.deployLog("─────────────────────────────────────────────────", "dim")
 	}
 
+	addr, addrErr := deployHostPort(ip, strconv.Itoa(portN))
+	if addrErr != nil {
+		fail(addrErr.Error())
+		return
+	}
+
 	a.deployLog("─────────────────────────────────────────────────", "dim")
-	a.deployLog(fmt.Sprintf("▶  SSH-деплой  %s:%d", ip, portN), "info")
+	a.deployLog(fmt.Sprintf("▶  SSH-деплой  %s", addr), "info")
 
 	// Fail-closed: без отпечатка не подключаемся (защита от MITM).
 	if strings.TrimSpace(fingerprint) == "" {
@@ -2840,14 +2872,14 @@ func (a *App) DeployRun(ip, port, user, pwd, wgPort, wdttPort, rawPort, tunnelPw
 	}
 
 	// ── Шаг 1: SSH подключение ───────────────────────────────────────────────
-	a.deployLog(fmt.Sprintf("[1/4] Подключаюсь %s@%s:%d...", user, ip, portN), "info")
+	a.deployLog(fmt.Sprintf("[1/4] Подключаюсь %s@%s...", user, addr), "info")
 	sshCfg := &ssh.ClientConfig{
 		User:            user,
 		Auth:            []ssh.AuthMethod{ssh.Password(pwd)},
 		HostKeyCallback: sshHostKeyCallback(fingerprint),
 		Timeout:         15 * time.Second,
 	}
-	client, err := ssh.Dial("tcp", fmt.Sprintf("%s:%d", ip, portN), sshCfg)
+	client, err := ssh.Dial("tcp", addr, sshCfg)
 	if err != nil {
 		fail("SSH: " + err.Error())
 		return
@@ -2969,7 +3001,11 @@ func (a *App) DeployRun(ip, port, user, pwd, wgPort, wdttPort, rawPort, tunnelPw
 	if runErr != nil {
 		a.deployLog("■  Деплой завершён с ошибками.", "error")
 	} else {
-		a.deployLog(fmt.Sprintf("■  Деплой успешно завершён  →  %s:%s", ip, wdttPort), "success")
+		endpoint := addr
+		if h, _, err := net.SplitHostPort(addr); err == nil {
+			endpoint = net.JoinHostPort(h, wdttP)
+		}
+		a.deployLog(fmt.Sprintf("■  Деплой успешно завершён  →  %s", endpoint), "success")
 	}
 	a.deployLog("─────────────────────────────────────────────────", "dim")
 }
@@ -2980,8 +3016,14 @@ func (a *App) UndeployRun(ip, port, user, pwd, wgPort, wdttPort, fingerprint str
 		portN = 22
 	}
 
+	addr, addrErr := deployHostPort(ip, strconv.Itoa(portN))
+	if addrErr != nil {
+		a.deployLog("      ✗ "+addrErr.Error(), "error")
+		return
+	}
+
 	a.deployLog("─────────────────────────────────────────────────", "dim")
-	a.deployLog(fmt.Sprintf("▶  Удаление wdtt-server  %s:%d", ip, portN), "warn")
+	a.deployLog(fmt.Sprintf("▶  Удаление wdtt-server  %s", addr), "warn")
 
 	if strings.TrimSpace(fingerprint) == "" {
 		a.deployLog("      ✗ Нет fingerprint сервера — операция прервана (защита от MITM).", "error")
@@ -2994,7 +3036,7 @@ func (a *App) UndeployRun(ip, port, user, pwd, wgPort, wdttPort, fingerprint str
 		HostKeyCallback: sshHostKeyCallback(fingerprint),
 		Timeout:         15 * time.Second,
 	}
-	client, err := ssh.Dial("tcp", fmt.Sprintf("%s:%d", ip, portN), sshCfg)
+	client, err := ssh.Dial("tcp", addr, sshCfg)
 	if err != nil {
 		a.deployLog("      ✗ SSH: "+err.Error(), "error")
 		return

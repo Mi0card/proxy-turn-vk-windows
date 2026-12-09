@@ -3,6 +3,12 @@
 # Cap 50 active lines; maintain.md moves superseded/expired ones to the Archive section.
 # Format: `D<n> <YYYY-MM-DD> [scope] decision — why. (Supersedes D<m>.)`
 
+- D32 2026-12-09 [peer, dns] VPS addresses are normalised once in `startTunnelLocked` (and by
+  qwdtt links): an explicit port wins, a bare host/IPv4/IPv6 gets 56000, IPv6 is bracketed by
+  `net.JoinHostPort`; deploy rejects an embedded `:port` (the SSH port has its own field) and dials
+  via the same helper. IPv6 DNS entries are dropped with a warning and fall back to the server DNS —
+  the tunnel is IPv4-only, so they could only time out. (S30, design 006.)
+
 - D31 2026-12-07 [stack] Wails runtime and CI CLI are pinned together at v2.16.0 (root Go 1.25.0);
   CI no longer installs `@latest` and its cache keys include the CLI version. v2.17+ needs Go 1.26
   and a Windows/macOS retest before upgrading. (S29; supersedes the Wails/Go line in CLAUDE facts.)

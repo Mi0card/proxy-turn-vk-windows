@@ -57,18 +57,11 @@ func parseRawConfigLine(line string) (rawConfig, error) {
 // rawPeerAddr replaces the profile's DTLS port with the server's raw listener
 // port, keeping the host. Profiles may be stored as host:port or bare host.
 func rawPeerAddr(srv, rawPort string) (string, error) {
-	port := normalizeRawPort(rawPort)
-	host := strings.TrimSpace(srv)
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-		host = strings.Trim(host, "[]")
+	host, err := peerHost(srv)
+	if err != nil {
+		return "", err
 	}
-	host = strings.Trim(host, "[]")
-	if host == "" {
-		return "", fmt.Errorf("пустой адрес сервера")
-	}
-	return net.JoinHostPort(host, port), nil
+	return net.JoinHostPort(host, normalizeRawPort(rawPort)), nil
 }
 
 // StartRawTunnel builds a userspace gvisor netstack and pumps raw IP packets

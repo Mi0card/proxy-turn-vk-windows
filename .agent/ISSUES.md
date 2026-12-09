@@ -12,6 +12,9 @@
 # Closed ≤100 (maintain.md deletes the oldest lines; git history keeps everything forever).
 
 ## Open (newest first - scan this section only)
+- I29 2026-12-09 P3 [upstream] IPv6 traffic through the tunnel is unsupported: the server emits an
+  IPv4 `Address`/`AllowedIPs 0.0.0.0/0`, listens on 0.0.0.0, RAW assigns IPv4; S30 fixed only
+  addressing/UX (design 006). Needs an upstream server+engine+deploy change, not a local patch.
 - I28 2026-12-07 P3 [tests] upstream `go_client` test `TestTeamsDiskCacheSurvivesRestartAndDrop`
   asserts POSIX mode 0600 and fails on Windows; run it on Linux/CI, use `-skip` on Windows (S29).
 - I27 2026-12-07 P2 [server] `unified` obfs video stream needs the VPS redeployed with the v1.5.1
