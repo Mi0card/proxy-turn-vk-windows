@@ -29,7 +29,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const AppVersion = "0.3.7"
+const AppVersion = "0.3.8"
 
 const (
 	defaultRawPort        = "56003"
@@ -2665,6 +2665,25 @@ func (a *App) SetRulesets(configs []RulesetConfig, defaultPolicy string) string 
 	}
 	a.routingLog(fmt.Sprintf("Маршрутизация: сохранено %d правил.", len(filtered)), "info")
 	return ""
+}
+
+// RulesetTextResult — результат разбора текстового вида правил.
+type RulesetTextResult struct {
+	Rules []RulesetConfig `json:"rules"`
+	Error string          `json:"error"` // "" при успехе
+}
+
+// RulesetsToText форматирует правила в редактируемый текст:
+// одна строка = правило, "# " в начале — правило выключено.
+func (a *App) RulesetsToText(configs []RulesetConfig) string {
+	return rulesetsToText(configs)
+}
+
+// RulesetsFromText разбирает текст правил (см. ruleset_text.go). При ошибке
+// Rules = nil, а Error содержит сообщение с номером строки.
+func (a *App) RulesetsFromText(text string) RulesetTextResult {
+	rules, errMsg := parseRulesetsText(text)
+	return RulesetTextResult{Rules: rules, Error: errMsg}
 }
 
 // RulesetGroups возвращает список доступных групп правил для автоподсказок.

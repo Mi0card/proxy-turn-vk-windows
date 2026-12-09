@@ -11,11 +11,12 @@
   - vk_auth.go — VK web-login token, API join, TURN creds cache/injection
   - vk_login_webview_{windows,darwin,other}.go — native VK login windows + token JS
   - ruleset_manager.go — rule-based routing (domain/cidr/ip + geosite/geoip dat files)
+  - ruleset_text.go — routing rules ⇄ editable text (format/parse behind the Routing tab's text mode)
   - system_proxy.go — Windows system proxy wrapper over WinINET (macOS: checkbox hidden)
   - syscall_windows.go / syscall_unix.go / syscall_darwin.go — WinINET & cross-compile stubs
   - captcha_interceptor.go + captcha_webview_{windows,darwin,other}.go — manual VK captcha window
   - tray_{common,windows,darwin,stub,icon}.go — system tray (platform variants + stub)
-  - app_test.go, tunnel_gen_test.go, stop_test.go, parse_test.go, teams_test.go, ruleset_manager_test.go — unit tests
+  - app_test.go, tunnel_gen_test.go, stop_test.go, parse_test.go, teams_test.go, ruleset_manager_test.go, ruleset_text_test.go — unit tests
 frontend/ — vanilla HTML/CSS/JS UI (no framework, no bundler); entry: index.html
 go_client/ — tunnel engine, AUTO-SYNCED from upstream — DO NOT EDIT; entry: main.go
 server_src/ — Linux server (wdtt-server), AUTO-SYNCED — DO NOT EDIT; entry: main.go; Linux-only

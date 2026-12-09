@@ -38,7 +38,7 @@ windows; VK account TURN credentials are fetched with the VK API and injected th
 - WinINET — Windows internet settings store (registry HKCU) that browsers/Office honor.
 - ruleset — routing rule set: `domain:`, `domain-suffix:`, `keyword:`, `regex:`, `cidr:`, `ip:` and
   `ruleset:geosite-<g>`/`geoip-<g>` from v2ray protobuf dat files; policies block/direct/proxy, first match wins.
-- AppVersion - version const in app.go (`0.3.7`); bumping it triggers the CI build.
+- AppVersion - version const in app.go (`0.3.8`); bumping it triggers the CI build.
 - CaptchaMode / ObfsMode — per-profile tunnel options (obfs: audio/video/unified). `unified` needs a
   v1.5.1+ server for the video stream; older servers negotiate down to audio.
 

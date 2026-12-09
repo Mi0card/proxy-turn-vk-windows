@@ -384,7 +384,22 @@
         </div>
 
         <div class="card">
-          <div class="card-title">Правила маршрутизации</div>
+          <div class="card-head">
+            <div class="card-title">Правила маршрутизации</div>
+            <div class="row-flex">
+              <button id="btn-rules-text-cancel" class="btn btn-sm" style="display:none"
+                      onclick="cancelRoutingTextMode()"
+                      title="Отбросить правки текста и вернуться к списку правил">
+                <span class="btn-label">Отменить правку</span>
+              </button>
+              <button id="btn-rules-text" class="btn btn-sm" aria-pressed="false"
+                      onclick="toggleRoutingTextMode()"
+                      title="Редактировать все правила одним текстом (по одному в строке)">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                <span class="btn-label">Текст</span>
+              </button>
+            </div>
+          </div>
           <details class="advanced-block rr-advanced">
             <summary>Справка по правилам (формат и политики)</summary>
             <p class="hint hint--spaced">
@@ -399,9 +414,12 @@
               <br>Трафик, к которому не подошло ни одно правило, направляется по выбору
               «Трафик по умолчанию» (вверху): <b>proxy</b> / <b>direct</b> / <b>block</b>.
               <br>Подсказки: начните вводить, чтобы увидеть доступные правила.
+              <br>Кнопка «Текст» вверху карточки открывает все правила одним текстом:
+              одна строка — одно правило (<code>правило -&gt; политика</code>), <code>#</code>
+              в начале — правило выключено, <code>//</code> — комментарий.
             </p>
           </details>
-          <div class="row-flex rr-input-wrap">
+          <div id="rr-input-row" class="row-flex rr-input-wrap">
             <input id="rr-new" type="text" class="inp mono" placeholder="geosite-category-ru / domain:example.com / keyword:youtube">
             <datalist id="ruleset-options"></datalist>
             <button class="btn btn-primary btn-sm" onclick="addRoutingRule()">
@@ -409,6 +427,19 @@
               <span class="btn-label">Добавить</span>
             </button>
             <div id="rr-suggest" class="rr-suggest" style="display:none"></div>
+          </div>
+
+          <div id="rr-text-wrap" class="rr-text-wrap" style="display:none">
+            <textarea id="rr-text" class="rr-textarea mono" wrap="off" spellcheck="false" autocomplete="off"
+                      aria-label="Правила маршрутизации текстом"
+                      placeholder="keyword:example.com -> direct&#10;ruleset:geosite-youtube -> proxy&#10;# ruleset:geosite-category-ads-all -> block"></textarea>
+            <div id="rr-text-error" class="rr-text-error" style="display:none"></div>
+            <div class="rr-text-hint hint">
+              Одно правило в строке: <code>правило</code> или <code>правило -&gt; политика</code>
+              (без политики — <b>proxy</b>). <code>#</code> в начале — правило выключено,
+              <code>//</code> — комментарий (в правила не попадает). Порядок строк = порядок правил.
+            </div>
+            <div id="rr-text-suggest" class="rr-suggest rr-text-suggest" style="display:none"></div>
           </div>
         </div>
 

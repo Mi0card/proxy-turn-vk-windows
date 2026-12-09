@@ -262,6 +262,29 @@ window.addEventListener('load', async () => {
     });
   }
 
+  // Текстовая правка правил: те же подсказки, но в textarea
+  const rulesText = document.getElementById('rr-text');
+  if (rulesText) {
+    rulesText.addEventListener('input', onRoutingTextInput);
+    rulesText.addEventListener('focus', onRoutingTextCaretMove);
+    rulesText.addEventListener('click', onRoutingTextCaretMove);
+    rulesText.addEventListener('keyup', onRoutingTextCaretKeyup);
+    rulesText.addEventListener('keydown', handleRoutingTextSuggestKeydown);
+    rulesText.addEventListener('scroll', updateRoutingTextSuggestPosition);
+    // Задержка, чтобы клик по пункту подсказки успел сработать.
+    rulesText.addEventListener('blur', function() {
+      setTimeout(closeRoutingTextSuggest, 150);
+    });
+  }
+  const rulesTextSuggest = document.getElementById('rr-text-suggest');
+  if (rulesTextSuggest) {
+    // Клик по подсказке не должен уводить фокус из textarea: иначе blur-таймер
+    // спрячет попап раньше click и вставка не сработает.
+    rulesTextSuggest.addEventListener('mousedown', function(e) {
+      if (e.target.closest('.rr-suggest-item')) e.preventDefault();
+    });
+  }
+
   // «Скачивать правила через туннель» — сохраняем сразу при изменении.
   const rvt = document.getElementById('rr-via-tunnel');
   if (rvt) rvt.addEventListener('change', saveConfig);
@@ -1231,6 +1254,12 @@ function genDeployPass() {
 // Текущий список правил в редакторе (до сохранения).
 let routingDraft = [];
 
+// Текстовый режим: текст — это вид routingDraft, а не отдельное хранилище.
+// Разбор и форматирование живут в Go (App.RulesetsToText / RulesetsFromText),
+// чтобы грамматика правил не разъезжалась с SetRulesets.
+let routingTextMode = false;
+let routingTextBusy = false;
+
 // Разбирает строку правила на {type, value} для отображения.
 // types: geosite/geoip (из ruleset:...), domain, domain-suffix, keyword, regex, cidr, ip.
 function splitRule(rule) {
@@ -1315,6 +1344,11 @@ async function loadRoutingTab() {
   updateRoutingStatus(status);
   state.rulesetGroups = groups;
   populateRuleOptions(groups);
+  if (routingTextMode) {
+    // Импорт/перечитывание конфига заменил драфт: текст обязан показать новый
+    // драфт, иначе «Применить» перезапишет импортированные правила старым текстом.
+    await refreshRoutingTextValue();
+  }
 }
 
 function updateRoutingStatus(status) {
@@ -1352,12 +1386,392 @@ function addRoutingRule() {
   closeRuleSuggest();
 }
 
+// ── Текстовый режим правил ───────────────────────────────────────────────
+
+// Переключает карточку правил между списком и текстом.
+function setRoutingTextMode(on) {
+  routingTextMode = on;
+  const inputRow = document.getElementById('rr-input-row');
+  const list = document.getElementById('ruleset-list');
+  const wrap = document.getElementById('rr-text-wrap');
+  const btn = document.getElementById('btn-rules-text');
+  const cancel = document.getElementById('btn-rules-text-cancel');
+  if (inputRow) inputRow.style.display = on ? 'none' : '';
+  if (list) list.style.display = on ? 'none' : '';
+  if (wrap) wrap.style.display = on ? '' : 'none';
+  if (cancel) cancel.style.display = on ? '' : 'none';
+  if (btn) {
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    setBtnLabel(btn, on ? 'Применить' : 'Текст');
+    btn.title = on
+      ? 'Проверить текст и вернуться к списку правил'
+      : 'Редактировать все правила одним текстом (по одному в строке)';
+  }
+  if (!on) {
+    showRoutingTextError('');
+    closeRoutingTextSuggest();
+  }
+}
+
+async function toggleRoutingTextMode() {
+  if (routingTextBusy) return;
+  if (routingTextMode) { await applyRoutingText(); return; }
+
+  const ta = document.getElementById('rr-text');
+  if (!ta) return;
+  routingTextBusy = true;
+  const btn = document.getElementById('btn-rules-text');
+  if (btn) btn.disabled = true;
+  try {
+    // Форматируем именно драфт: несохранённые строки списка тоже попадают в текст.
+    const text = await window.go.main.App.RulesetsToText(routingDraft);
+    ta.value = text || '';
+    showRoutingTextError('');
+    setRoutingTextMode(true);
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    // Подсказки не должны выскакивать сразу при открытии режима.
+    closeRoutingTextSuggest();
+  } catch (e) {
+    showToast('Маршрутизация: не удалось открыть текст: ' + e);
+    routingLog('Маршрутизация: не удалось открыть текстовый режим: ' + e, 'error');
+  } finally {
+    routingTextBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+// Разбирает текст через Go. Возвращает { ok, rules }; при ошибке показывает её.
+async function parseRoutingText() {
+  const ta = document.getElementById('rr-text');
+  if (!ta) return { ok: false };
+  try {
+    const res = await window.go.main.App.RulesetsFromText(ta.value);
+    if (res && res.error) {
+      showRoutingTextError(res.error);
+      return { ok: false };
+    }
+    showRoutingTextError('');
+    return { ok: true, rules: (res && res.rules) || [] };
+  } catch (e) {
+    showRoutingTextError('Не удалось обработать текст: ' + e);
+    return { ok: false };
+  }
+}
+
+async function applyRoutingText() {
+  if (routingTextBusy) return false;
+  routingTextBusy = true;
+  const btn = document.getElementById('btn-rules-text');
+  if (btn) btn.disabled = true;
+  try {
+    const parsed = await parseRoutingText();
+    if (!parsed.ok) return false;
+    routingDraft = parsed.rules;
+    renderRoutingList();
+    refreshRoutingStatus();
+    setRoutingTextMode(false);
+    return true;
+  } finally {
+    routingTextBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+// Отбрасывает правки текста и возвращает список (аварийный выход из текста,
+// который не разбирается).
+function cancelRoutingTextMode() {
+  if (routingTextBusy) return;
+  const ta = document.getElementById('rr-text');
+  if (ta) ta.value = '';
+  setRoutingTextMode(false);
+}
+
+async function refreshRoutingStatus() {
+  try {
+    const status = await window.go.main.App.GetRulesetStatus();
+    updateRoutingStatus(status);
+  } catch (e) {
+    // Статус не критичен: список и сохранение работают и без него.
+  }
+}
+
+// Перерисовывает текст из текущего драфта (после импорта/перечитывания конфига).
+async function refreshRoutingTextValue() {
+  const ta = document.getElementById('rr-text');
+  if (!ta) return;
+  try {
+    ta.value = (await window.go.main.App.RulesetsToText(routingDraft)) || '';
+    showRoutingTextError('');
+    closeRoutingTextSuggest();
+  } catch (e) {
+    // Оставляем текущий текст: разбор предупредит об ошибке при применении.
+  }
+}
+
+function showRoutingTextError(msg) {
+  const box = document.getElementById('rr-text-error');
+  if (!box) return;
+  box.textContent = msg || '';
+  box.style.display = msg ? '' : 'none';
+}
+
+// ── Подсказки в текстовом редакторе ──────────────────────────────────────
+
+const ruleTextSuggest = {
+  open: false,
+  selectedIndex: -1,
+  items: [],
+  tokenStart: 0,
+  tokenEnd: 0,
+};
+
+// Ширина символа моноширинного шрифта textarea (кэшируется).
+let routingTextCharWidth = 0;
+function routingTextCharWidthPx(ta) {
+  if (routingTextCharWidth > 0) return routingTextCharWidth;
+  const cs = getComputedStyle(ta);
+  const probe = document.createElement('span');
+  probe.style.position = 'absolute';
+  probe.style.visibility = 'hidden';
+  probe.style.whiteSpace = 'pre';
+  probe.style.fontFamily = cs.fontFamily;
+  probe.style.fontSize = cs.fontSize;
+  probe.style.fontWeight = cs.fontWeight;
+  probe.textContent = '0'.repeat(50);
+  document.body.appendChild(probe);
+  const width = probe.getBoundingClientRect().width / 50;
+  probe.remove();
+  routingTextCharWidth = width > 0 ? width : 8;
+  return routingTextCharWidth;
+}
+
+function routingTextLineHeightPx(ta) {
+  const lh = parseFloat(getComputedStyle(ta).lineHeight);
+  if (lh > 0) return lh;
+  const fs = parseFloat(getComputedStyle(ta).fontSize) || 12.5;
+  return Math.round(fs * 1.45);
+}
+
+// Токен под курсором: от последнего пробела/перевода строки до курсора.
+function routingTextToken(ta) {
+  const caret = ta.selectionStart || 0;
+  const match = /[^\s]*$/.exec(ta.value.slice(0, caret));
+  const text = match ? match[0] : '';
+  return { start: caret - text.length, end: caret, text };
+}
+
+// Политики для подсказки в позиции после "->".
+const ROUTING_TEXT_POLICIES = ['proxy', 'direct', 'block'];
+
+// Группы geosite/geoip и встроенные примеры — те же подсказки, что у #rr-new,
+// но в текст вставляется каноническая форма ruleset:<группа>.
+// После "->" подсказываем только политики: иначе выбранная группа превратила
+// бы строку в невалидную.
+function routingTextSuggestItems(token, inPolicyPosition) {
+  const typed = (token || '').toLowerCase();
+  if (inPolicyPosition) {
+    return ROUTING_TEXT_POLICIES
+      .filter(p => !typed || p.startsWith(typed))
+      .map(p => ({ value: p, prefix: '->', label: p }));
+  }
+
+  const groups = state.rulesetGroups || { geosite: [], geoip: [] };
+  const query = typed.startsWith('ruleset:') ? typed.slice('ruleset:'.length) : typed;
+  const items = [];
+  const MAX_GROUPS = 40;
+
+  // "ruleset:" без продолжения — показываем первые группы, чтобы подсказка
+  // не пропадала ровно после набора префикса.
+  if (query || typed === 'ruleset:') {
+    const addGroup = (name, prefix) => {
+      if (items.length >= MAX_GROUPS) return;
+      if (!name.toLowerCase().includes(query)) return;
+      items.push({ value: 'ruleset:' + name, prefix, label: name.slice(prefix.length) });
+    };
+    for (const g of groups.geosite || []) addGroup(g, 'geosite-');
+    for (const g of groups.geoip || []) addGroup(g, 'geoip-');
+  }
+
+  for (const example of INLINE_RULE_EXAMPLES) {
+    if (typed && !example.toLowerCase().includes(typed)) continue;
+    const sep = example.indexOf(':');
+    items.push({ value: example, prefix: example.slice(0, sep + 1), label: example.slice(sep + 1) });
+  }
+  return items;
+}
+
+function showRoutingTextSuggest(allowEmpty) {
+  const ta = document.getElementById('rr-text');
+  const box = document.getElementById('rr-text-suggest');
+  if (!ta || !box) return;
+  const token = routingTextToken(ta);
+  if (!token.text && !allowEmpty) { closeRoutingTextSuggest(); return; }
+  // Позиция после "->" на текущей строке = ввод политики, а не правила.
+  const before = ta.value.slice(0, token.start);
+  const lineStart = before.lastIndexOf('\n') + 1;
+  const inPolicyPosition = before.slice(lineStart).includes('->');
+  const items = routingTextSuggestItems(token.text, inPolicyPosition);
+  if (!items.length) { closeRoutingTextSuggest(); return; }
+  ruleTextSuggest.items = items;
+  ruleTextSuggest.tokenStart = token.start;
+  ruleTextSuggest.tokenEnd = token.end;
+  ruleTextSuggest.open = true;
+  ruleTextSuggest.selectedIndex = -1;
+  renderRoutingTextSuggest();
+}
+
+function renderRoutingTextSuggest() {
+  const box = document.getElementById('rr-text-suggest');
+  if (!box) return;
+  box.innerHTML = ruleTextSuggest.items.map((it, i) => `
+    <div class="rr-suggest-item" data-i="${i}" data-value="${escAttr(it.value)}">
+      <span class="rr-type">${escHtml(it.prefix)}</span>${escHtml(it.label)}
+    </div>
+  `).join('');
+  box.style.display = 'block';
+  updateRoutingTextSuggestPosition();
+  box.querySelectorAll('.rr-suggest-item').forEach(el => {
+    el.addEventListener('click', () => {
+      // Значение берём из элемента: таймер blur мог уже очистить items.
+      applyRoutingTextSuggestion({ value: el.getAttribute('data-value') });
+    });
+  });
+}
+
+// Позиция попапа = моноширинная сетка textarea (wrap="off", line-height из CSS).
+function updateRoutingTextSuggestPosition() {
+  const ta = document.getElementById('rr-text');
+  const box = document.getElementById('rr-text-suggest');
+  if (!ta || !box || box.style.display === 'none') return;
+  const cs = getComputedStyle(ta);
+  const padL = parseFloat(cs.paddingLeft) || 0;
+  const padT = parseFloat(cs.paddingTop) || 0;
+  const lineH = routingTextLineHeightPx(ta);
+  const charW = routingTextCharWidthPx(ta);
+  const lines = ta.value.slice(0, ta.selectionStart || 0).split('\n');
+  const line = lines.length - 1;
+  const col = lines[line].length;
+
+  let x = padL + col * charW - ta.scrollLeft;
+  let y = padT + (line + 1) * lineH - ta.scrollTop;
+  const maxX = Math.max(0, ta.clientWidth - (box.offsetWidth || 0) - 8);
+  if (x > maxX) x = maxX;
+  if (x < 0) x = 0;
+  // Не помещается под курсором — показываем над строкой.
+  const boxH = box.offsetHeight || 0;
+  if (y + boxH > ta.clientHeight) {
+    const above = padT + line * lineH - ta.scrollTop - boxH - 2;
+    if (above >= 0) y = above;
+  }
+  box.style.left = x + 'px';
+  box.style.top = y + 'px';
+}
+
+function closeRoutingTextSuggest() {
+  ruleTextSuggest.open = false;
+  ruleTextSuggest.selectedIndex = -1;
+  ruleTextSuggest.items = [];
+  const box = document.getElementById('rr-text-suggest');
+  if (box) box.style.display = 'none';
+}
+
+function updateRoutingTextSuggestSelection() {
+  const box = document.getElementById('rr-text-suggest');
+  if (!box) return;
+  box.querySelectorAll('.rr-suggest-item').forEach((el, i) => {
+    el.classList.toggle('active', i === ruleTextSuggest.selectedIndex);
+  });
+  const active = box.querySelector('.rr-suggest-item.active');
+  if (active && active.scrollIntoView) active.scrollIntoView({ block: 'nearest' });
+}
+
+// Заменяет только токен перед курсором; текст правее курсора не трогаем.
+function applyRoutingTextSuggestion(item) {
+  if (!item) return;
+  const ta = document.getElementById('rr-text');
+  if (!ta) return;
+  const start = ruleTextSuggest.tokenStart;
+  const end = ruleTextSuggest.tokenEnd;
+  if (!(start >= 0 && end >= start && end <= ta.value.length)) {
+    closeRoutingTextSuggest();
+    return;
+  }
+  ta.value = ta.value.slice(0, start) + item.value + ta.value.slice(end);
+  const caret = start + item.value.length;
+  ta.focus();
+  ta.setSelectionRange(caret, caret);
+  // Закрываем после focus: обработчик фокуса иначе откроет попап заново.
+  closeRoutingTextSuggest();
+}
+
+function handleRoutingTextSuggestKeydown(e) {
+  if (!ruleTextSuggest.open || !ruleTextSuggest.items.length) return;
+  const count = ruleTextSuggest.items.length;
+  switch (e.key) {
+    case 'ArrowDown':
+      e.preventDefault();
+      ruleTextSuggest.selectedIndex = (ruleTextSuggest.selectedIndex + 1) % count;
+      updateRoutingTextSuggestSelection();
+      break;
+    case 'ArrowUp':
+      e.preventDefault();
+      ruleTextSuggest.selectedIndex = ruleTextSuggest.selectedIndex <= 0
+        ? count - 1
+        : ruleTextSuggest.selectedIndex - 1;
+      updateRoutingTextSuggestSelection();
+      break;
+    case 'Enter':
+    case 'Tab':
+      // Enter без выбранного пункта должен вставлять перевод строки.
+      if (ruleTextSuggest.selectedIndex >= 0) {
+        e.preventDefault();
+        applyRoutingTextSuggestion(ruleTextSuggest.items[ruleTextSuggest.selectedIndex]);
+      }
+      break;
+    case 'Escape':
+      e.preventDefault();
+      closeRoutingTextSuggest();
+      break;
+  }
+}
+
+function onRoutingTextInput() {
+  showRoutingTextSuggest(false);
+}
+
+function onRoutingTextCaretMove() {
+  showRoutingTextSuggest(true);
+}
+
+function onRoutingTextCaretKeyup(e) {
+  const nav = ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'];
+  if (!nav.includes(e.key)) return;
+  showRoutingTextSuggest(false);
+}
+
 async function saveRoutingRules() {
-  const configs = routingDraft.map(r => ({ rule: r.rule, policy: r.policy, enable: r.enable }));
   const btn = document.getElementById('btn-rules-save');
   const saved = document.getElementById('rules-saved');
+  // Блокируем кнопку до первого await: иначе двойной клик запускает два сохранения.
   if (btn) { btn.disabled = true; setBtnLabel(btn, 'Сохраняю…'); }
   if (saved) saved.style.display = 'none';
+
+  // В текстовом режиме сначала разбираем текст: при ошибке ничего не сохраняем.
+  if (routingTextMode) {
+    const parsed = await parseRoutingText();
+    if (!parsed.ok) {
+      if (btn) { btn.disabled = false; setBtnLabel(btn, 'Сохранить'); }
+      showToast('Проверьте текст правил: исправьте ошибку в подсветке.');
+      routingLog('Маршрутизация: текст правил содержит ошибку, сохранение отменено.', 'error');
+      const ta = document.getElementById('rr-text');
+      if (ta) ta.focus();
+      return;
+    }
+    routingDraft = parsed.rules;
+    renderRoutingList();
+  }
+  const configs = routingDraft.map(r => ({ rule: r.rule, policy: r.policy, enable: r.enable }));
   const err = await window.go.main.App.SetRulesets(configs, document.getElementById('rr-default-policy')?.value || 'proxy');
   if (err) {
     if (btn) { btn.disabled = false; setBtnLabel(btn, 'Сохранить'); }

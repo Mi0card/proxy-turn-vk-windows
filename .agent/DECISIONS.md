@@ -3,6 +3,14 @@
 # Cap 50 active lines; maintain.md moves superseded/expired ones to the Archive section.
 # Format: `D<n> <YYYY-MM-DD> [scope] decision — why. (Supersedes D<m>.)`
 
+- D33 2026-12-09 [routing, ui] the Routing tab's text mode is a generated view of
+  `[]RulesetConfig`, never a second storage format: formatting/parsing live in Go
+  (`ruleset_text.go`, reusing `normalizeRule`/`validateRule`/`validPolicy`) behind
+  `App.RulesetsToText`/`RulesetsFromText`, so the grammar cannot drift and errors carry
+  line numbers. `#` = disabled rule, `//` = comment (dropped on parse), the LAST `->`
+  is the policy separator (default proxy) — a policy-word tail inside a rule is absorbed.
+  (S31, design 007.)
+
 - D32 2026-12-09 [peer, dns] VPS addresses are normalised once in `startTunnelLocked` (and by
   qwdtt links): an explicit port wins, a bare host/IPv4/IPv6 gets 56000, IPv6 is bracketed by
   `net.JoinHostPort`; deploy rejects an embedded `:port` (the SSH port has its own field) and dials
