@@ -175,14 +175,18 @@ Autocomplete in `#rr-text`:
 - `tokenAtCaret()` = text from the caret back to the previous whitespace/newline
   (empty token = caret right after whitespace/newline).
 - On `input`/`click`/`keyup`/`scroll`: build items — token right after a separator
-  (`=` or `->` plus optional spaces) on the current line → only `proxy`/`direct`/`block`
-  (a rule cannot follow a separator); token empty →
-  popup closes while typing (focus/click shows inline examples, like `#rr-new`);
-  token matching `^ruleset:` (any case) → groups filtered by the part after the
-  prefix, insert `ruleset:<group>`; token starting `geosite-`/`geoip-` → groups
-  filtered by the token, insert `ruleset:<group>`; otherwise groups whose name
-  contains the token, plus inline examples (cap: 40 groups + all inline examples).
-- Insert replaces from token start to caret, caret placed after the inserted text.
+  (`=` or `->` plus optional spaces) on the current line → `proxy`/`direct`/`block`
+  (a rule cannot follow a separator); all three are always listed, so an already
+  typed policy can be switched. Empty token right after the separator shows them
+  immediately. Otherwise: token empty → popup closes while typing (focus/click shows
+  inline examples, like `#rr-new`); token matching `^ruleset:` (any case) → groups
+  filtered by the part after the prefix, insert `ruleset:<group>`; token starting
+  `geosite-`/`geoip-` → groups filtered by the token, insert `ruleset:<group>`;
+  otherwise groups whose name contains the token, plus inline examples (cap: 40
+  groups + all inline examples).
+- Insert replaces the **whole token** under the caret (word start … word end), not
+  just the part before the caret — otherwise a caret inside a word leaves its tail
+  (`pro|xy` + `direct` → `directxy`); the caret is placed after the inserted text.
 - Keys: ArrowDown/ArrowUp move selection, Enter accepts only when an item is
   selected (otherwise a newline), Tab accepts when selected, Escape closes.
 - Position: `x = padLeft + col*charW - scrollLeft`,
@@ -218,7 +222,7 @@ gap handles the title/toggle row.
 | 14 | Save in text mode with invalid text | parse first, no `SetRulesets` call | [x] reason: `saveRoutingRules` returns before building `configs` |
 | 15 | (removed) cancel with unparseable text | n/a: single toggle, no cancel button (user decision S31) — the only exits are fixing the text or clearing the field | [x] struck: cancel removed |
 | 16 | autocomplete: no matches / huge match set | popup hidden / capped at 40 items | [x] reason: `items.length === 0` closes; `MAX_GROUPS = 40` stops group collection |
-| 17 | autocomplete insert mid-line | only the token before the caret replaced | [x] reason: `applyRoutingTextSuggestion` splices `[tokenStart, caret)` only |
+| 17 | autocomplete insert with the caret inside a word | the whole word is replaced (no leftover tail) | [x] reason: `routingTextToken` scans to the next whitespace and `applyRoutingTextSuggestion` splices `[start, end)`; verified in headless Edge (`.agent/scratch/ui-repro/`) |
 | 18 | policy `""` in an existing config | formatted as `proxy` (no invalid text) | [x] covered: `TestRulesetsToTextDefensive` |
 | 19 | very large paste (1000+ lines) | parses, list renders; no cap introduced (documented) | [x] covered: `TestRulesetsTextLargeList` (1500 rules) |
 
@@ -246,6 +250,11 @@ only persisted state is the normal rules list.
 | 5 | Full suite, diff review (fresh-eyes subagent), docs/state | all checks green |
 
 ## Deviations (Builder appends here during build)
+- **Bug fix (S31 follow-up, reported by user): clicking a policy suggestion while the
+  caret was inside the current policy word left the tail** (`domain:x = pro|xy` →
+  `proxyoxy`) and the popup listed only the already-typed policy. Insertion now
+  replaces the whole word, and the policy popup always lists all three, so an existing
+  policy can be switched. Verified in headless Edge (`.agent/scratch/ui-repro/`).
 - **Single toggle, no cancel (user decision, S31 follow-up):** the header has one button
   («Текст» ↔ «Список»); «Отменить правку» was removed. Unparseable text keeps you in
   text mode; the exit is fixing it or clearing the field (which applies an empty list).

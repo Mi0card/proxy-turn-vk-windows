@@ -1543,12 +1543,18 @@ function routingTextLineHeightPx(ta) {
   return Math.round(fs * 1.45);
 }
 
-// Токен под курсором: от последнего пробела/перевода строки до курсора.
+// Токен под курсором: text — префикс перед курсором (для фильтра), start..end —
+// всё слово целиком. Заменять нужно именно слово: иначе при курсоре в середине
+// слова его хвост остаётся и получается "proxyoxy".
 function routingTextToken(ta) {
+  const value = ta.value;
   const caret = ta.selectionStart || 0;
-  const match = /[^\s]*$/.exec(ta.value.slice(0, caret));
+  const match = /[^\s]*$/.exec(value.slice(0, caret));
   const text = match ? match[0] : '';
-  return { start: caret - text.length, end: caret, text };
+  const start = caret - text.length;
+  let end = caret;
+  while (end < value.length && !/\s/.test(value[end])) end++;
+  return { start, end, text };
 }
 
 // Политики для подсказки в позиции после разделителя ("=" или "->").
@@ -1561,9 +1567,9 @@ const ROUTING_TEXT_POLICIES = ['proxy', 'direct', 'block'];
 function routingTextSuggestItems(token, inPolicyPosition) {
   const typed = (token || '').toLowerCase();
   if (inPolicyPosition) {
-    return ROUTING_TEXT_POLICIES
-      .filter(p => !typed || p.startsWith(typed))
-      .map(p => ({ value: p, prefix: '=', label: p }));
+    // Политик всего три: показываем все, чтобы можно было заменить уже
+    // введённую (иначе подсказка показывала только текущее слово).
+    return ROUTING_TEXT_POLICIES.map(p => ({ value: p, prefix: '=', label: p }));
   }
 
   const groups = state.rulesetGroups || { geosite: [], geoip: [] };
@@ -1596,11 +1602,12 @@ function showRoutingTextSuggest(allowEmpty) {
   const box = document.getElementById('rr-text-suggest');
   if (!ta || !box) return;
   const token = routingTextToken(ta);
-  if (!token.text && !allowEmpty) { closeRoutingTextSuggest(); return; }
   // Позиция после разделителя ("=" или "->") = ввод политики, а не правила.
   const before = ta.value.slice(0, token.start);
   const lineStart = before.lastIndexOf('\n') + 1;
   const inPolicyPosition = /(->|=)\s*$/.test(before.slice(lineStart));
+  // Пустой токен: после разделителя политики показываем сразу, иначе закрываем.
+  if (!token.text && !allowEmpty && !inPolicyPosition) { closeRoutingTextSuggest(); return; }
   const items = routingTextSuggestItems(token.text, inPolicyPosition);
   if (!items.length) { closeRoutingTextSuggest(); return; }
   ruleTextSuggest.items = items;

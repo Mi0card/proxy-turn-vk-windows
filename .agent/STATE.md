@@ -4,9 +4,9 @@
 Session: 31
 Focus: WinDTT — Wails GUI client for a WireGuard/RAW-over-VK-TURN tunnel (proxies, routing, VPS deploy)
 Active: none. S31: design 007 shipped — Routing tab text mode (single «Текст»/«Список» toggle,
-        no cancel; `=` canonical separator, `->` accepted) with a Go parser/formatter
-        (ruleset_text.go) + tests; AppVersion 0.3.8; build/vet/test + wails build green;
-        changes uncommitted.
+        no cancel; `=` canonical separator, `->` accepted; suggestion insert replaces the
+        whole word) + Go parser (ruleset_text.go) + tests; AppVersion 0.3.8; build/vet/test
+        green; changes uncommitted.
 Next: (1) commit S31, manual GUI click-through of the text mode («Список»/save, invalid line,
       clearing the field, import while it is open); (2) live Windows smoke: VK Teams on a v1.5.1
       VPS + unified video; (3) macOS run-check + CI; (4) maintenance due: archive stale DECISIONS.
