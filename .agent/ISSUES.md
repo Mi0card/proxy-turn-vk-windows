@@ -12,6 +12,10 @@
 # Closed ≤100 (maintain.md deletes the oldest lines; git history keeps everything forever).
 
 ## Open (newest first - scan this section only)
+- I30 2026-12-14 P3 [logs] export sanitizer redacts an unquoted Windows path only up to the first
+  space, so `C:\Users\Jane Doe\AppData\...` leaves the tail visible (quoted paths are fully
+  redacted); args are logged unquoted, so the shape reaches logs. Fix by extending the path regex
+  or quoting logged args (S32, design 008).
 - I29 2026-12-09 P3 [upstream] IPv6 traffic through the tunnel is unsupported: the server emits an
   IPv4 `Address`/`AllowedIPs 0.0.0.0/0`, listens on 0.0.0.0, RAW assigns IPv4; S30 fixed only
   addressing/UX (design 006). Needs an upstream server+engine+deploy change, not a local patch.

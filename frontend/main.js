@@ -2351,13 +2351,15 @@ function setFilter(f) {
 }
 
 async function saveLog() {
+  // Обе вкладки идут через один бэкенд-метод: Go сам применяет санитайзер
+  // перед записью, поэтому выбранная вкладка экспортируется без секретов.
   const entries = state.activeLogTab === 'general' ? state.logEntries
     : state.connEntries;
   const lines = entries
     .map(e => `[${e.ts}] [${e.lv.toUpperCase().padEnd(7)}] ${e.msg}`)
     .join('\n');
   const ok = await window.go.main.App.SaveFileDialog(lines);
-  if (ok) log('Лог сохранён.', 'success');
+  if (ok) log('Лог сохранён (секреты и адреса скрыты).', 'success');
 }
 
 function clearLog() {

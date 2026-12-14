@@ -1,0 +1,36 @@
+# SYNTHETIC log fixture modelled on WinDTT 0.3.7 — no real user data.
+[14:02:01] [INFO   ] WinDTT 0.3.7 · режим подключения raw
+[14:02:01] [INFO   ] ▶  Запуск wdtt-client  14:02:01
+[14:02:01] [DIM    ] $ C:\Users\nick\AppData\Local\Temp\wdtt-client-4821.exe -peer 203.0.113.9:56000 -vk vkteams -password S3cret-Passw0rd -n 27 -listen 127.0.0.1:9000 -device-id 7c9e6679-7425-40de-944b-e07fc1f90ae7 -captcha-mode auto -vk-auth teams -teams-cache C:\Users\nick\AppData\Roaming\WindTT\teams_creds.json
+[14:02:01] [DIM    ]    PID 4821
+[14:02:02] [INFO   ] ◆  Handshake
+[14:02:02] [INFO   ]    [КЛИЕНТ] Слушаю 127.0.0.1:9000, сервер 203.0.113.9:56000
+[14:02:02] [INFO   ]    [КЛИЕНТ] Свои TURN-адреса: 198.51.100.7:3478, 198.51.100.8:3478
+[14:02:02] [INFO   ]    [КЛИЕНТ] Режим: raw
+[14:02:02] [INFO   ]    [КЛИЕНТ] Device ID: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+[14:02:03] [INFO   ]    [ВОРКЕР #3] [READY] Поток работает: TURN 198.51.100.7:3478 (relay 127.0.0.1:54321) → сервер 203.0.113.9:56000
+[14:02:03] [WARN   ]    WRAP_AUTH_TIMEOUT: DTLS timeout, пароль/WRAP не подтверждён
+[14:02:03] [DIM    ]    Повтор #2 через 2s...
+[14:02:04] [INFO   ] ◆  WireGuard
+╔══════════════ WireGuard Конфиг ══════════════╗
+║ [Interface]                                  ║
+║ PrivateKey = 0g/uOR6ASa24t7sPNYdgi3nKsISzUTUkatXb/HI631E= ║
+║ Address = 10.0.0.2/32                        ║
+║ MTU = 1280                                   ║
+║ DNS = 1.1.1.1                                ║
+║                                              ║
+║ [Peer]                                       ║
+║ PublicKey = HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw= ║
+║ PresharedKey = 0TywZ5bUVFrjcvK/jW+Ei3920pF7uIIihJdGq2V66dE= ║
+║ Endpoint = vps.example.net:51820             ║
+║ AllowedIPs = 0.0.0.0/0                       ║
+║ PersistentKeepalive = 25                     ║
+╚══════════════════════════════════════════════╝
+[14:02:05] [INFO   ]    WireGuard конфиг получен — содержимое скрыто (вкладка WireGuard).
+[14:02:06] [DIM    ] → example.com:443 - chrome.exe - [10ms, proxy]
+[14:02:06] [DIM    ] → vps.example.net:51820 - chrome.exe - [12ms, proxy]
+[14:02:07] [ERROR  ]    HTTP 401: token=eyJhbGciOiJIUzI1NiJ9.synthetic.signature; retry with password=hunter2
+[14:02:08] [WARN   ]    Ошибка VK: invite https://vk.me/join/A1b2C3d4E5f6 не принят
+[14:02:09] [INFO   ]    [IPv6 VPS] Endpoint = [2001:db8::42]:56000
+[14:02:10] [DIM    ]    daCBrmoYnl0wRZDE/Z6hH7Lw1xVnkg4F8hoEZmtkhjM=
+[14:02:12] [INFO   ] ■  wdtt-client завершён  время=11.4s

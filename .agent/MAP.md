@@ -5,6 +5,7 @@
 
 / (root module `wdtt`) — Wails GUI app: backend + go:embed of frontend & binaries
   - app.go — backend: tunnel lifecycle, config/profiles, deploy, watchdog; entry: main.go; version const AppVersion
+  - log_sanitize.go — log-export sanitizer (secrets/links/paths/device IDs/endpoint placeholders); used only by writeLogExport
   - proxy.go — SOCKS5 + HTTP proxies over WireGuard netstack (gvisor); no admin rights
   - raw.go — desktop RAW bridge: gvisor netstack ⇄ engine local UDP (no TUN/admin)
   - peeraddr.go — VPS address parsing/normalisation for connect + deploy (peerHost, normalizePeerAddr, deployHostPort)
@@ -16,7 +17,8 @@
   - syscall_windows.go / syscall_unix.go / syscall_darwin.go — WinINET & cross-compile stubs
   - captcha_interceptor.go + captcha_webview_{windows,darwin,other}.go — manual VK captcha window
   - tray_{common,windows,darwin,stub,icon}.go — system tray (platform variants + stub)
-  - app_test.go, tunnel_gen_test.go, stop_test.go, parse_test.go, teams_test.go, ruleset_manager_test.go, ruleset_text_test.go — unit tests
+  - app_test.go, tunnel_gen_test.go, stop_test.go, parse_test.go, teams_test.go, ruleset_manager_test.go, ruleset_text_test.go, log_sanitize_test.go, log_stream_test.go — unit tests
+  - testdata/log_export_037_synthetic.txt — synthetic 0.3.7-style log fixture (no real user data) for the export sanitizer
 frontend/ — vanilla HTML/CSS/JS UI (no framework, no bundler); entry: index.html
 go_client/ — tunnel engine, AUTO-SYNCED from upstream — DO NOT EDIT; entry: main.go
 server_src/ — Linux server (wdtt-server), AUTO-SYNCED — DO NOT EDIT; entry: main.go; Linux-only

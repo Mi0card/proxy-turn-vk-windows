@@ -3,6 +3,15 @@
 # Cap 50 active lines; maintain.md moves superseded/expired ones to the Archive section.
 # Format: `D<n> <YYYY-MM-DD> [scope] decision — why. (Supersedes D<m>.)`
 
+- D34 2026-12-14 [logs, security] the live GUI log never receives WireGuard config content:
+  `readStream` consumes the ╔…╚ block (decorated or frame-less lines recognized by WG key/section
+  shape), logs only a status, and stops suppressing at the next ordinary diagnostic line or after
+  64 lines. The launch command displays credential flags masked (`-password`, `-vk`, tokens/keys,
+  both `-flag value` and `-flag=value`). Saved logs pass `sanitizeLogExport` in Go inside
+  `writeLogExport` only: field names stay searchable, secrets → `***`, links → `<link>`, local
+  paths → `<path>`, device IDs → `<device-id>`, endpoints → role-scoped `<vps-N>`/`<relay-N>`/
+  `<dest-N>` with ports kept; WireGuard and settings exports stay verbatim. (S32, design 008.)
+
 - D33 2026-12-09 [routing, ui] the Routing tab's text mode is a generated view of
   `[]RulesetConfig`, never a second storage format: formatting/parsing live in Go
   (`ruleset_text.go`, reusing `normalizeRule`/`validateRule`/`validPolicy`) behind

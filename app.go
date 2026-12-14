@@ -1395,6 +1395,57 @@ func buildClientArgs(peerAddr, vk, sec, listen, deviceID, captchaMode, obfsMode,
 	return args
 }
 
+// maskedValue заменяет значение credential-флага в отображаемой команде.
+const maskedValue = "***"
+
+// sensitiveClientFlags — флаги wdtt-client, значение которых нельзя печатать:
+// пароль туннеля, invite-идентификатор VK и токены/ключи. Имена флагов
+// остаются видимыми — по ним читается режим запуска.
+var sensitiveClientFlags = map[string]bool{
+	"password": true, "passwd": true, "pwd": true,
+	"token": true, "bot-token": true, "secret": true,
+	"api-key": true, "private-key": true, "preshared-key": true, "psk": true,
+	"vk": true,
+}
+
+// maskLaunchArgs возвращает копию аргументов, пригодную для отображения:
+// значения credential-флагов заменены, сами флаги сохранены. Реальный
+// exec.Command получает исходный срез — маскируется только показанная строка.
+func maskLaunchArgs(args []string) []string {
+	masked := make([]string, len(args))
+	copy(masked, args)
+	for i := 0; i < len(masked); i++ {
+		name, hasInline := splitClientFlag(masked[i])
+		if !strings.HasPrefix(name, "-") {
+			continue
+		}
+		if !sensitiveClientFlags[strings.ToLower(strings.TrimLeft(name, "-"))] {
+			continue
+		}
+		if hasInline {
+			masked[i] = name + "=" + maskedValue
+			continue
+		}
+		if i+1 < len(masked) {
+			masked[i+1] = maskedValue
+			i++
+		}
+	}
+	return masked
+}
+
+// splitClientFlag разбирает форму "-flag" / "--flag=value". hasInline=false
+// означает, что значение идёт следующим аргументом.
+func splitClientFlag(arg string) (name string, hasInline bool) {
+	if !strings.HasPrefix(arg, "-") {
+		return arg, false
+	}
+	if i := strings.IndexByte(arg, '='); i > 0 {
+		return arg[:i], true
+	}
+	return arg, false
+}
+
 func (a *App) TunnelStart(
 	vk, srv, sec, n, listen, captchaMode, deviceID, obfsMode, connMode, rawPort, vkAuth, accountPerHash string,
 ) string {
@@ -1554,15 +1605,9 @@ func (a *App) startTunnelLocked(
 
 	a.log("─────────────────────────────────────────────────", "dim")
 	a.log(fmt.Sprintf("▶  Запуск wdtt-client  %s", time.Now().Format("15:04:05")), "dim")
-	// Логируем команду с замаскированным паролем
-	safeArgs := make([]string, len(args))
-	copy(safeArgs, args)
-	for i, a2 := range safeArgs {
-		if a2 == "-password" && i+1 < len(safeArgs) {
-			safeArgs[i+1] = "***"
-		}
-	}
-	a.log("$ "+a.clientExe+" "+strings.Join(safeArgs, " "), "dim")
+	// Логируем команду с замаскированными credential-флагами: значения
+	// -password/-vk/... не должны попадать даже в живой лог.
+	a.log("$ "+a.clientExe+" "+strings.Join(maskLaunchArgs(args), " "), "dim")
 	a.log(fmt.Sprintf("   PID %d", cmd.Process.Pid), "dim")
 	if h, _, err := net.SplitHostPort(peerAddr); err == nil {
 		if ip, err := netip.ParseAddr(h); err == nil && ip.Unmap().Is6() {
@@ -1610,9 +1655,20 @@ func (a *App) startTunnelIfAllowed(gen uint64,
 }
 
 func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
+	a.readStreamWithLog(r, startTs, gen, a.log)
+}
+
+// wgBoxMaxLines — предохранитель для рамки WireGuard-конфига: настоящий блок
+// занимает около десяти строк. Более длинный блок считается повреждённым.
+const wgBoxMaxLines = 64
+
+// readStreamWithLog разбирает поток движка. Приёмник лога вынесен параметром,
+// чтобы тесты могли подставить свой: Wails EventsEmit требует контекст окна и
+// вне его завершает процесс фатально.
+func (a *App) readStreamWithLog(r io.Reader, startTs time.Time, gen uint64, logf func(msg, lv string)) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			a.log(fmt.Sprintf("   [паника в readStream] %v", rec), "error")
+			logf(fmt.Sprintf("   [паника в readStream] %v", rec), "error")
 		}
 	}()
 	scanner := bufio.NewScanner(r)
@@ -1620,11 +1676,12 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
 	lastStage := ""
 
-	// WireGuard конфиг печатается блоком (рамка ╔…╚). Буферизуем его целиком
-	// и отдаём одной записью, чтобы сообщения из параллельного потока (stderr)
-	// не вклинивались внутрь конфига в общем логе.
-	var wgBoxBuf []string
+	// Блок WireGuard-конфига печатается рамкой ╔…╚ и содержит PrivateKey.
+	// Содержимое не буферизуем и не логируем: полный конфиг приходит событием
+	// tunnel:wgconfig из wg-turn.conf. Состояние только распознаёт рамку.
 	inWgBox := false
+	wgBoxLines := 0
+	wgBoxDiscard := false
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -1647,21 +1704,21 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 		if strings.HasPrefix(line, "RAWCONF:") {
 			cfg, err := parseRawConfigLine(line)
 			if err != nil {
-				a.log("   [RAW] "+err.Error(), "warn")
+				logf("   [RAW] "+err.Error(), "warn")
 				continue
 			}
 			dns := a.dnsOverride()
-			a.log(fmt.Sprintf("   [RAW] ip=%s mtu=%d udp=%s", cfg.IP, cfg.MTU, cfg.Listen), "info")
+			logf(fmt.Sprintf("   [RAW] ip=%s mtu=%d udp=%s", cfg.IP, cfg.MTU, cfg.Listen), "info")
 			go func() {
 				err := StartRawTunnel(cfg, dns, gen)
 				if errors.Is(err, errWGTunnelStale) {
 					return
 				}
 				if err != nil {
-					a.log("   [RAW] ошибка netstack: "+err.Error(), "warn")
+					logf("   [RAW] ошибка netstack: "+err.Error(), "warn")
 					return
 				}
-				a.log("   [RAW] userspace netstack готов - трафик идёт через raw-IP.", "success")
+				logf("   [RAW] userspace netstack готов - трафик идёт через raw-IP.", "success")
 			}()
 			continue
 		}
@@ -1670,7 +1727,7 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 		// аккаунта. Останавливаемся и предлагаем пользователю войти в VK.
 		if strings.HasPrefix(line, "VK_ANON_DISABLED|") {
 			a.withTunnelGen(gen, func() { a.stopRequested = true })
-			a.log("   VK отключил анонимный вход в звонки — нужен вход через аккаунт VK.", "error")
+			logf("   VK отключил анонимный вход в звонки — нужен вход через аккаунт VK.", "error")
 			if a.ctx != nil && a.tunnelGenCurrent(gen) {
 				runtime.EventsEmit(a.ctx, "vk:anon-disabled", nil)
 			}
@@ -1687,28 +1744,49 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 			continue
 		}
 
-		// Блок WireGuard конфига — копим строки рамки, сбрасываем по нижней.
-		// Рамка ╔…║…╚ украшательская; убираем её: логируем чистые строки конфига.
-		if inWgBox || strings.Contains(line, "WireGuard Конфиг") {
-			clean := strings.Trim(line, " ║╔╚═")
-			if clean != "" {
-				wgBoxBuf = append(wgBoxBuf, clean)
+		// Блок WireGuard-конфига: содержимое (PrivateKey/PresharedKey) не
+		// должно попасть в живой лог. Нижняя рамка закрывает блок; строка вне
+		// рамки означает, что блок оборвался — тогда предупреждаем и
+		// обрабатываем её как обычный лог, чтобы диагностика после сбоя не
+		// пропадала. Флаг discard гасит остаток рамки после переполнения.
+		if wgBoxDiscard {
+			switch {
+			case isWgBoxFooter(line):
+				wgBoxDiscard = false
+				continue
+			case isWgBoxContent(line) || looksLikeWgConfigLine(line):
+				continue
+			default:
+				wgBoxDiscard = false
 			}
-			if strings.Contains(line, "WireGuard Конфиг") {
-				inWgBox = true
-			}
-			if strings.HasPrefix(line, "╚") {
+		}
+
+		if inWgBox {
+			switch {
+			case isWgBoxFooter(line):
 				inWgBox = false
-				if len(wgBoxBuf) > 0 {
-					a.log("   "+strings.Join(wgBoxBuf, "\n"), "info")
+				logf("   WireGuard конфиг получен — содержимое скрыто (вкладка WireGuard).", "info")
+				continue
+			case isWgBoxContent(line) || looksLikeWgConfigLine(line):
+				// Часть вывода может потерять рамку (обрезанная строка,
+				// сбой движка). Строку, похожую на конфиг, всё равно не
+				// логируем — иначе PrivateKey утёк бы без украшений.
+				wgBoxLines++
+				if wgBoxLines > wgBoxMaxLines {
+					inWgBox = false
+					wgBoxDiscard = true
+					logf("   WireGuard конфиг: блок повреждён — содержимое скрыто.", "warn")
 				}
-				wgBoxBuf = nil
-			} else if len(wgBoxBuf) > 64 {
-				// Страховка: блок оборвался — не глотаем остальной лог.
+				continue
+			default:
 				inWgBox = false
-				a.log("   "+strings.Join(wgBoxBuf, "\n"), "info")
-				wgBoxBuf = nil
+				logf("   WireGuard конфиг: блок повреждён — содержимое скрыто.", "warn")
 			}
+		}
+
+		if isWgBoxHeader(line) {
+			inWgBox = true
+			wgBoxLines = 0
 			continue
 		}
 
@@ -1745,14 +1823,14 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 		if strings.HasPrefix(line, "CAPTCHA_SOLVE|") {
 			parts := strings.SplitN(strings.TrimPrefix(line, "CAPTCHA_SOLVE|"), "|", 3)
 			if len(parts) < 2 || parts[1] == "" {
-				a.log("⚠  Капча: некорректный формат запроса", "warn")
+				logf("⚠  Капча: некорректный формат запроса", "warn")
 				continue
 			}
 			redirectURI := parts[1]
-			a.log("⚠  Требуется капча — открываю окно подтверждения VK...", "warn")
+			logf("⚠  Требуется капча — открываю окно подтверждения VK...", "warn")
 			// Не открываем второе окно, пока предыдущее не закрыто.
 			if !a.captchaOpen.CompareAndSwap(false, true) {
-				a.log("⚠  Капча уже решается в открытом окне — повторный запрос проигнорирован", "warn")
+				logf("⚠  Капча уже решается в открытом окне — повторный запрос проигнорирован", "warn")
 				continue
 			}
 			runtime.EventsEmit(a.ctx, "tunnel:captcha", "webview")
@@ -1778,7 +1856,7 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 				strings.Contains(ll, "нужна") || strings.Contains(ll, "запрос") {
 				runtime.EventsEmit(a.ctx, "tunnel:captcha", line)
 			}
-			a.log("⚠  "+line, "warn")
+			logf("⚠  "+line, "warn")
 			continue
 		}
 
@@ -1827,9 +1905,9 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 							return
 						}
 						if err != nil {
-							a.log("   [WG] Ошибка netstack: "+err.Error(), "warn")
+							logf("   [WG] Ошибка netstack: "+err.Error(), "warn")
 						} else {
-							a.log("   [WG] Userspace туннель активен — прокси работает через туннель.", "success")
+							logf("   [WG] Userspace туннель активен — прокси работает через туннель.", "success")
 						}
 					}()
 				}
@@ -1838,7 +1916,7 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 
 		// Заголовок этапа — только при смене
 		if label != "" && label != lastStage {
-			a.log("◆  "+label, level)
+			logf("◆  "+label, level)
 			lastStage = label
 		}
 
@@ -1848,13 +1926,59 @@ func (a *App) readStream(r io.Reader, startTs time.Time, gen uint64) {
 			if !a.tunnelGenCurrent(gen) {
 				continue
 			}
-			a.log("   "+line, "success")
-			a.log(fmt.Sprintf("   ✔  Подключено за %.1fs", total), "success")
+			logf("   "+line, "success")
+			logf(fmt.Sprintf("   ✔  Подключено за %.1fs", total), "success")
 			continue
 		}
 
-		a.log("   "+line, level)
+		logf("   "+line, level)
 	}
+
+	// Поток кончился внутри рамки: конфиг оборван, содержимое так и не
+	// показано. Сообщаем один раз, чтобы «пустой» лог не выглядел нормой.
+	if inWgBox && a.tunnelGenCurrent(gen) {
+		logf("   WireGuard конфиг: блок обрезан — содержимое скрыто.", "warn")
+	}
+}
+
+// isWgBoxHeader — строка-заголовок блока конфига, который печатает движок.
+func isWgBoxHeader(line string) bool {
+	return strings.Contains(line, "WireGuard Конфиг")
+}
+
+// isWgBoxContent — строка внутри рамки (движок всегда предваряет её ║).
+func isWgBoxContent(line string) bool {
+	return strings.HasPrefix(strings.TrimLeft(line, " "), "║")
+}
+
+// isWgBoxFooter — нижняя граница рамки.
+func isWgBoxFooter(line string) bool {
+	return strings.HasPrefix(strings.TrimLeft(line, " "), "╚")
+}
+
+// wgConfigKeys — ключи, которые печатает движок в сгенерированном конфиге.
+// Нужны, чтобы узнать строку конфига, потерявшую рамку, и не залогировать её.
+var wgConfigKeys = map[string]bool{
+	"privatekey": true, "presharedkey": true, "publickey": true,
+	"address": true, "dns": true, "mtu": true, "listenport": true,
+	"endpoint": true, "allowedips": true, "persistentkeepalive": true,
+}
+
+// looksLikeWgConfigLine — строка вида "Key = value" или заголовок секции.
+func looksLikeWgConfigLine(line string) bool {
+	inner := strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "║"))
+	if inner == "" {
+		return true
+	}
+	switch strings.ToLower(inner) {
+	case "[interface]", "[peer]":
+		return true
+	}
+	key, _, ok := strings.Cut(inner, "=")
+	if !ok {
+		return false
+	}
+	return wgConfigKeys[strings.ToLower(strings.TrimSpace(key))]
 }
 
 // ── Поколения туннеля ─────────────────────────────────────────────────────────
@@ -3156,12 +3280,12 @@ func (a *App) SaveWgConfig(content string) bool {
 	if path == "" {
 		return false
 	}
-	return os.WriteFile(path, []byte(content), 0600) == nil
+	return writeWgConfigFile(path, content) == nil
 }
 
 func (a *App) SaveFileDialog(content string) bool {
 	path, _ := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
-		Title:           "Сохранить лог",
+		Title:           "Сохранить лог (без секретов)",
 		DefaultFilename: "wdtt_log.txt",
 		Filters: []runtime.FileFilter{
 			{DisplayName: "Text", Pattern: "*.txt"},
@@ -3170,7 +3294,24 @@ func (a *App) SaveFileDialog(content string) bool {
 	if path == "" {
 		return false
 	}
-	return os.WriteFile(path, []byte(content), 0644) == nil
+	return writeLogExport(path, content) == nil
+}
+
+// writeLogExport — единственная точка записи лога: санитайзер применяется
+// непосредственно перед записью и только здесь. Конфиг WireGuard и настройки
+// пишутся другими функциями, чтобы санитайзер их никогда не касался.
+func writeLogExport(path, content string) error {
+	return os.WriteFile(path, []byte(sanitizeLogExport(content)), 0644)
+}
+
+// writeWgConfigFile пишет полный .conf без изменений.
+func writeWgConfigFile(path, content string) error {
+	return os.WriteFile(path, []byte(content), 0600)
+}
+
+// writeConfigFile пишет экспорт настроек без изменений.
+func writeConfigFile(path, content string) error {
+	return os.WriteFile(path, []byte(content), 0600)
 }
 
 // ── Импорт / экспорт конфигурации ─────────────────────────────────────────────
@@ -3207,7 +3348,7 @@ func (a *App) SaveConfigDialog(content string) SaveConfigResult {
 	if path == "" {
 		return SaveConfigResult{Canceled: true}
 	}
-	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+	if err := writeConfigFile(path, content); err != nil {
 		a.log("⚠ Не удалось сохранить конфиг: "+err.Error(), "warn")
 		return SaveConfigResult{Error: err.Error()}
 	}
