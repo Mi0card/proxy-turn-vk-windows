@@ -6,10 +6,10 @@ Focus: WinDTT — Wails GUI client for a WireGuard/RAW-over-VK-TURN tunnel (prox
 Active: none. S33 fixed log export (design 008 follow-up): IP aliases are host-keyed with a
         catch-all public-IPv4/IPv6 pass (GUI «Подключение», TURN/relay/session/DTLS lines),
         0x1A in «Подключение» replaced with → at source and mapped at export, other controls
-        stripped, UTF-8; 0.3.8-style fixture; test/vet/build/node green; uncommitted (user commits).
-Next: (1) commit S33 (user); (2) fresh-export smoke: connect, save General + Connections, check
-      no raw VPS/TURN IPs and DTLS/READY/first WG reply present; (3) live VPS/unified smoke;
-      (4) macOS run-check + CI; (5) maintenance due: archive stale DECISIONS.
+        stripped, UTF-8; fixture; test/vet/build/node green; 25f0f69 committed; dev→main pushed.
+Next: (1) fresh-export smoke: connect, save General + Connections, check no raw VPS/TURN IPs and
+      DTLS/READY/first WG reply present; (2) live VPS/unified smoke; (3) macOS run-check + CI;
+      (4) maintenance due: archive stale DECISIONS.
 Blocked: live VK/VPS and macOS unavailable on this host; native dialog automation not run here
 
 ## Watch-outs (≤5 — things the next session must know; prune ruthlessly)
