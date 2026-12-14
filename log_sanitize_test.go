@@ -5,9 +5,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 const syntheticLogFixture = "testdata/log_export_037_synthetic.txt"
+
+const syntheticCapturedLogFixture = "testdata/log_export_038_synthetic.txt"
 
 func readSyntheticLog(t *testing.T) string {
 	t.Helper()
@@ -70,19 +73,165 @@ func TestSanitizeLogExportFixture(t *testing.T) {
 		}
 	}
 
-	// Один и тот же endpoint в одной роли — один placeholder, порт сохранён.
+	// Один и тот же endpoint — один placeholder независимо от роли и порта;
+	// порт сохраняется. DNS 1.1.1.1 из старого конфига тоже скрыт (dest-1),
+	// поэтому example.com получает dest-2.
 	for placeholder, want := range map[string]int{
 		"<vps-1>:56000":  3, // -peer, «сервер» в двух строках
-		"<vps-2>:51820":  1, // Endpoint хоста-имени в конфиге
+		"<vps-2>:51820":  2, // Endpoint в конфиге + строка подключения
 		"<vps-3>:56000":  1, // [IPv6] Endpoint
 		"<relay-1>:3478": 2, // TURN-список + [READY]
 		"<relay-2>:3478": 1, // второй адрес TURN-списка
-		"<dest-1>:443":   1, // → example.com
-		"<dest-2>:51820": 1, // → vps.example.net
+		"<dest-1>":       1, // DNS 1.1.1.1
+		"<dest-2>:443":   1, // → example.com
 	} {
 		if got := strings.Count(out, placeholder); got != want {
 			t.Errorf("placeholder %q встречается %d раз, ожидалось %d", placeholder, got, want)
 		}
+	}
+}
+
+// Фикстура повторяет экспорт v0.3.8: частично отредактированные IP, сырые
+// TURN/DTLS/relay-строки, 0x1A в «Подключение» и существующий placeholder.
+func TestSanitizeCapturedLogFixture(t *testing.T) {
+	raw, err := os.ReadFile(syntheticCapturedLogFixture)
+	if err != nil {
+		t.Fatalf("фикстура недоступна: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "wdtt_log.txt")
+	if err := writeLogExport(path, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	out := readFileString(t, path)
+
+	for _, ip := range []string{
+		"203.0.113.10", "203.0.113.53", "203.0.113.54",
+		"198.51.100.7", "198.51.100.8", "198.51.100.9",
+		"2001:db8::42", "2001:db8::43",
+	} {
+		if strings.Contains(out, ip) {
+			t.Errorf("IP %q остался в экспорте", ip)
+		}
+	}
+	if strings.Contains(out, "\x1a") {
+		t.Fatal("0x1A остался в экспорте")
+	}
+	if !utf8.ValidString(out) {
+		t.Fatal("экспорт не является валидным UTF-8")
+	}
+
+	// 0x1A из старой записи восстановлен как задуманная стрелка.
+	if got := strings.Count(out, "Подключение → <vps-1>:56000"); got != 2 {
+		t.Errorf("Подключение → <vps-1>:56000 встречается %d раз, ожидалось 2:\n%s", got, out)
+	}
+
+	// Один адрес — один alias при разных портах; порты сохранены.
+	for _, fragment := range []string{
+		"<vps-1>:56000", "<vps-2>:56000",
+		"<relay-2>:19302", "<relay-2>:40664",
+		"<relay-3>:19302", "<relay-3>:47418",
+		"<relay-4>:19302", "<relay-5>:3478",
+		"<dest-1>:53", "<dest-2>:53", "<dest-3>:443",
+		"127.0.0.1:9000", "127.0.0.1:50753", "127.0.0.1:33333",
+	} {
+		if !strings.Contains(out, fragment) {
+			t.Errorf("потерян фрагмент %q", fragment)
+		}
+	}
+
+	// Существующий placeholder не переиспользован под другой адрес.
+	if !strings.Contains(out, "TURN <relay-1>:19302, <relay-4>:19302") {
+		t.Errorf("строка с placeholder + сырым endpoint обработана неверно:\n%s", out)
+	}
+
+	// Диагностика, нужная для разбора сессии, сохранилась.
+	for _, fragment := range []string{
+		"[DTLS] Рукопожатие с <vps-1>:56000 через <relay-2>:19302",
+		"[DTLS] Соединение с <vps-1>:56000 установлено",
+		"[READY] Поток работает: TURN <relay-2>:19302 (relay <relay-3>:47418) → сервер <vps-1>:56000",
+		"[ДИСП] Первый пакет от WireGuard (148 байт, 127.0.0.1:50753)",
+		"[ВОРКЕР #2] [READY]",
+		"Первый пакет от сервера (96 байт)",
+		"WireGuard конфиг получен — содержимое скрыто",
+		"WinDTT v0.3.8",
+	} {
+		if !strings.Contains(out, fragment) {
+			t.Errorf("потеряна диагностика %q", fragment)
+		}
+	}
+
+	// Старые проверки секретов и конфига продолжают работать.
+	for _, secret := range []string{
+		"S3cret-Passw0rd",
+		"7c9e6679-7425-40de-944b-e07fc1f90ae7",
+		`C:\Users\nick`,
+		"vkteams",
+		"PrivateKey",
+		"PublicKey",
+	} {
+		if strings.Contains(out, secret) {
+			t.Errorf("секрет %q остался в экспорте", secret)
+		}
+	}
+	for _, fragment := range []string{"-password ***", "-vk ***", "<device-id>", "<path>"} {
+		if !strings.Contains(out, fragment) {
+			t.Errorf("ожидался фрагмент %q", fragment)
+		}
+	}
+}
+
+// cleanLogText: 0x1A становится стрелкой, прочие control-символы уходят,
+// переводы строк, табы, CR, кириллица и символы остаются; результат — UTF-8.
+func TestCleanLogText(t *testing.T) {
+	in := "Подключение \x1a 203.0.113.10\tстрока\nвторая\r\x00\x07\x7f\u0085→╔"
+	want := "Подключение → 203.0.113.10\tстрока\nвторая\r→╔"
+	if got := cleanLogText(in); got != want {
+		t.Fatalf("cleanLogText = %q, ожидалось %q", got, want)
+	}
+	if !utf8.ValidString(cleanLogText(string([]byte{0xff, 'a'}))) {
+		t.Fatal("cleanLogText вернул невалидный UTF-8")
+	}
+}
+
+// Финальный проход скрывает публичные IPv4/IPv6 в любом контексте, но не
+// трогает loopback, приватные, unspecified и времена.
+func TestRedactPublicIPs(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"203.0.113.5:443", "<dest-1>:443"},
+		{"[2001:db8::1]:3478", "<dest-1>:3478"},
+		{"2001:db8::2", "<dest-1>"},
+		{"127.0.0.1:9000", "127.0.0.1:9000"},
+		{"10.0.0.2:53", "10.0.0.2:53"},
+		{"0.0.0.0/0", "0.0.0.0/0"},
+		{"14:44:38.681540", "14:44:38.681540"},
+		{"2026/12/14", "2026/12/14"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.in, func(t *testing.T) {
+			if got := newTestSanitizer().redactPublicIPs(tc.in); got != tc.want {
+				t.Fatalf("redactPublicIPs(%q) = %q, ожидалось %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
+// Один и тот же публичный адрес с разными портами и без порта сохраняет alias,
+// а порт остаётся для диагностики.
+func TestRedactPublicIPsKeepAlias(t *testing.T) {
+	s := newTestSanitizer()
+	first := s.redactPublicIPs("TURN 198.51.100.7:19302")
+	second := s.redactPublicIPs("Relay: 198.51.100.7:40664")
+	if first != "TURN <relay-1>:19302" || second != "Relay: <relay-1>:40664" {
+		t.Fatalf("alias расходится: %q и %q", first, second)
+	}
+
+	noPort := s.redactPublicIPs("VPS 203.0.113.7")
+	withPort := s.redactPublicIPs("VPS 203.0.113.7:56000")
+	if noPort != "VPS <vps-1>" || withPort != "VPS <vps-1>:56000" {
+		t.Fatalf("alias без порта расходится: %q и %q", noPort, withPort)
 	}
 }
 
@@ -127,7 +276,7 @@ func TestRedactEndpointFormats(t *testing.T) {
 		{"bare ipv6", "2001:db8::2", roleVPS, "<vps-4>"},
 		{"hostname", "vps.example.net:51820", roleVPS, "<vps-5>:51820"},
 		{"hostname no port", "vps.example.net", roleVPS, "<vps-5>"},
-		{"same host other role", "203.0.113.5:3478", roleRelay, "<relay-1>:3478"},
+		{"same host other role", "203.0.113.5:3478", roleRelay, "<vps-1>:3478"},
 		{"trailing punctuation", "203.0.113.7:443.", roleDest, "<dest-1>:443."},
 		{"loopback ipv4", "127.0.0.1:9000", roleVPS, "127.0.0.1:9000"},
 		{"loopback ipv6", "[::1]:9000", roleVPS, "[::1]:9000"},

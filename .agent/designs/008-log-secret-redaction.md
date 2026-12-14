@@ -133,3 +133,21 @@ the `sanitizeLogExport` call (hidden content is already gone from new logs).
   the export bytes, and `.agent/scratch/ui-repro/log-save-check.mjs` holds the CDP harness for a
   future full-access smoke. The hostile-review subagent died before returning findings; I
   completed the review pass myself.
+
+## Follow-up S33 — consistent IP redaction + export cleanup (shipped)
+Supersedes the role-scoped placeholder rule above.
+- Aliases are keyed by **host**, not role: one address gets one placeholder across the whole
+  export, with any port and with no port. Counters seed from placeholders already present in the
+  text, so a partially redacted line cannot reuse a taken alias.
+- A final catch-all pass redacts every remaining **public** IPv4/IPv6 in every line (contexts:
+  GUI `Подключение →`, `TURN`/`TURN UDP`, `Relay:`, `[СЕССИЯ]`, DTLS `через`, READY, IPv6
+  endpoint). Ports are preserved; loopback, private, link-local and unspecified addresses remain
+  (tunnel internals/diagnostics). Bracketed IPv6, bare IPv6 and IPv4 are covered; timestamps are
+  rejected by `netip.ParseAddr`.
+- `writeLogExport` now calls `cleanLogText` first: `0x1A` from legacy «Подключение» messages
+  becomes `→`; other C0 (except `\n\t\r`), DEL and C1 are stripped; output is valid UTF-8.
+  `frontend/main.js` no longer contains `0x1A`.
+- Regression: `testdata/log_export_038_synthetic.txt` (documentation IP ranges, dummy secrets,
+  a line with both a placeholder and a raw endpoint, DTLS/READY/first-WG-reply lines) +
+  `TestSanitizeCapturedLogFixture`, `TestCleanLogText`, `TestRedactPublicIPs*`. The real captured
+  `wdtt_log.txt` was used read-only as the format reference; no user data entered the repo.

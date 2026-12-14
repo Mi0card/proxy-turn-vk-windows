@@ -18,7 +18,7 @@
   - captcha_interceptor.go + captcha_webview_{windows,darwin,other}.go — manual VK captcha window
   - tray_{common,windows,darwin,stub,icon}.go — system tray (platform variants + stub)
   - app_test.go, tunnel_gen_test.go, stop_test.go, parse_test.go, teams_test.go, ruleset_manager_test.go, ruleset_text_test.go, log_sanitize_test.go, log_stream_test.go — unit tests
-  - testdata/log_export_037_synthetic.txt — synthetic 0.3.7-style log fixture (no real user data) for the export sanitizer
+  - testdata/log_export_037_synthetic.txt, testdata/log_export_038_synthetic.txt — synthetic log fixtures (no real user data) for the export sanitizer
 frontend/ — vanilla HTML/CSS/JS UI (no framework, no bundler); entry: index.html
 go_client/ — tunnel engine, AUTO-SYNCED from upstream — DO NOT EDIT; entry: main.go
 server_src/ — Linux server (wdtt-server), AUTO-SYNCED — DO NOT EDIT; entry: main.go; Linux-only

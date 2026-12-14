@@ -3297,11 +3297,13 @@ func (a *App) SaveFileDialog(content string) bool {
 	return writeLogExport(path, content) == nil
 }
 
-// writeLogExport — единственная точка записи лога: санитайзер применяется
-// непосредственно перед записью и только здесь. Конфиг WireGuard и настройки
-// пишутся другими функциями, чтобы санитайзер их никогда не касался.
+// writeLogExport — единственная точка записи лога: контрольные символы
+// вычищаются, санитайзер применяется непосредственно перед записью и только
+// здесь. Конфиг WireGuard и настройки пишутся другими функциями, чтобы
+// санитайзер их никогда не касался. []byte(валидная строка) — это UTF-8.
 func writeLogExport(path, content string) error {
-	return os.WriteFile(path, []byte(sanitizeLogExport(content)), 0644)
+	text := sanitizeLogExport(cleanLogText(content))
+	return os.WriteFile(path, []byte(text), 0644)
 }
 
 // writeWgConfigFile пишет полный .conf без изменений.

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -32,8 +33,9 @@ const (
 	redactedHash   = "<hash>"
 )
 
-// logSanitizer хранит соответствие «роль+хост → placeholder» в пределах
-// одного экспорта. Новый экземпляр на каждый файл — нумерация начинается с 1.
+// logSanitizer хранит соответствие «хост → placeholder» в пределах одного
+// экспорта. Ключ — только хост: один и тот же адрес сохраняет alias при любом
+// порте и в любой роли. Новый экземпляр на каждый файл — нумерация с 1.
 type logSanitizer struct {
 	placeholders map[string]string
 	counts       map[endpointRole]int
@@ -45,11 +47,50 @@ func sanitizeLogExport(text string) string {
 		placeholders: map[string]string{},
 		counts:       map[endpointRole]int{},
 	}
+	s.seedCounters(text)
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
 		lines[i] = s.sanitizeLine(line)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// seedCounters поднимает счётчики до номеров уже присутствующих в тексте
+// placeholder'ов. Так новый адрес не получит alias, который уже занят
+// (например, когда строка пришла частично отредактированной).
+func (s *logSanitizer) seedCounters(text string) {
+	for _, m := range reLogPlaceholder.FindAllStringSubmatch(text, -1) {
+		n, err := strconv.Atoi(m[2])
+		if err != nil {
+			continue
+		}
+		role := endpointRole(m[1])
+		if n > s.counts[role] {
+			s.counts[role] = n
+		}
+	}
+}
+
+// cleanLogText — граница экспорта. Символ 0x1A из старых сообщений
+// «Подключение» заменяется на задуманную стрелку, остальные непечатаемые
+// control-символы (C0 кроме \n\t\r, DEL, C1) удаляются. Возвращённая строка —
+// валидный UTF-8; os.WriteFile пишет её байты без перекодирования.
+func cleanLogText(text string) string {
+	text = strings.ReplaceAll(text, "\x1a", "→")
+	text = strings.ToValidUTF8(text, "\uFFFD")
+	var b strings.Builder
+	b.Grow(len(text))
+	for _, r := range text {
+		switch {
+		case r == '\n' || r == '\t' || r == '\r':
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			// непечатаемый control — выкидываем
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func (s *logSanitizer) sanitizeLine(line string) string {
@@ -107,6 +148,17 @@ var (
 
 	reLogTurnURI  = regexp.MustCompile(`(?i)\b(turns?):([^\s"'<>?]+)(\?[^\s"'<>]*)?`)
 	reLogTurnList = regexp.MustCompile(`(?i)(TURN-адреса\s*:\s*)([^\r\n]+)`)
+
+	// Уже выставленные в тексте placeholder'ы: нужны, чтобы не выдать новый
+	// адрес под занятым номером.
+	reLogPlaceholder = regexp.MustCompile(`<(vps|relay|dest)-(\d+)>`)
+
+	// Кандидаты в публичные IP для финального прохода по всей строке.
+	// Точность даёт netip.ParseAddr, а не регулярка: времена вида 14:44:38
+	// отсеиваются парсером.
+	reLogBracketIPv6 = regexp.MustCompile(`\[[0-9A-Fa-f:.]{2,}\](?::\d{1,5})?`)
+	reLogBareIPv6    = regexp.MustCompile(`(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}`)
+	reLogIPv4        = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b`)
 )
 
 // endpointRule — контекстный шаблон: группа 1 — префикс (сохраняется),
@@ -125,6 +177,11 @@ var endpointRules = []endpointRule{
 	{regexp.MustCompile(`(?i)(SSH:.*\bdial tcp[ \t]+)([^\s,;()]+)`), roleVPS},
 	{regexp.MustCompile(`(?i)(\bdial tcp[ \t]+)([^\s,;()]+)`), roleDest},
 	{regexp.MustCompile(`(?i)(\bdial udp[ \t]+)([^\s,;()]+)`), roleRelay},
+	// GUI-сообщение «Подключение → <VPS>»: роль VPS, иначе стрелка уведёт адрес
+	// в dest и тот же хост получит второй alias.
+	{regexp.MustCompile(`(?i)((?:^|[\s(\[])Подключение[ \t]*(?:→[ \t]*)?)([^\s,;()]+)`), roleVPS},
+	// «через <TURN relay>» в DTLS-строках.
+	{regexp.MustCompile(`(?i)((?:^|[\s(])через[ \t]+)([^\s,;()]+)`), roleRelay},
 	{regexp.MustCompile(`(?i)((?:^|[\s(])сервер[ \t]*[:=]?[ \t]*)([^\s,;()]+)`), roleVPS},
 	{regexp.MustCompile(`(?i)(\bserver[ \t]*[:=]?[ \t]*)([^\s,;()]+)`), roleVPS},
 	{regexp.MustCompile(`(?i)(\bVPS[ \t]*[:=]?[ \t]*)([^\s,;()]+)`), roleVPS},
@@ -139,7 +196,10 @@ func (s *logSanitizer) redactEndpoints(line string) string {
 	for _, rule := range endpointRules {
 		line = s.applyEndpointRule(line, rule.re, rule.role)
 	}
-	return line
+	// Финальный проход по всем оставшимся публичным IP в строке: строки
+	// движка приходят в разных форматах, и контекстные правила не могут
+	// покрыть каждый. Alias берётся из общей карты по хосту.
+	return s.redactPublicIPs(line)
 }
 
 // applyEndpointRule заменяет только вторую группу совпадения, сохраняя
@@ -193,14 +253,15 @@ func (s *logSanitizer) redactTurnList(line string) string {
 	})
 }
 
-// redactEndpoint возвращает placeholder с сохранённым портом. Локальные
-// адреса не трогаем: они не идентифицируют пользователя, а порт полезен.
+// redactEndpoint возвращает placeholder с сохранённым портом. Один и тот же
+// хост получает один alias независимо от роли и порта; локальные адреса не
+// трогаем: они не идентифицируют пользователя, а порт полезен.
 func (s *logSanitizer) redactEndpoint(token string, role endpointRole) string {
 	host, port, suffix, ok := splitEndpointToken(token)
 	if !ok {
 		return token
 	}
-	key := string(role) + "|" + strings.ToLower(host)
+	key := strings.ToLower(host)
 	placeholder, seen := s.placeholders[key]
 	if !seen {
 		s.counts[role]++
@@ -211,6 +272,58 @@ func (s *logSanitizer) redactEndpoint(token string, role endpointRole) string {
 		placeholder += ":" + port
 	}
 	return placeholder + suffix
+}
+
+// redactPublicIPs — последний рубеж: любой публичный IPv4/IPv6 в строке
+// заменяется на alias. Приватные, loopback и link-local адреса остаются —
+// это внутренние адреса туннеля, полезные для диагностики.
+func (s *logSanitizer) redactPublicIPs(line string) string {
+	role := inferEndpointRole(line)
+	for _, re := range []*regexp.Regexp{reLogBracketIPv6, reLogBareIPv6, reLogIPv4} {
+		line = re.ReplaceAllStringFunc(line, func(match string) string {
+			return s.redactPublicIP(match, role)
+		})
+	}
+	return line
+}
+
+// redactPublicIP заменяет один кандидат, только если это действительно
+// публичный IP: времена, версии и приватные адреса остаются как есть.
+func (s *logSanitizer) redactPublicIP(token string, role endpointRole) string {
+	host, _, _, ok := splitEndpointToken(token)
+	if !ok {
+		return token
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || !isPublicAddress(addr) {
+		return token
+	}
+	return s.redactEndpoint(token, role)
+}
+
+// inferEndpointRole выбирает роль для IP, впервые встреченного вне
+// контекстного правила. Уже известному хосту роль не важна — alias берётся
+// из карты.
+func inferEndpointRole(line string) endpointRole {
+	ll := strings.ToLower(line)
+	switch {
+	case strings.Contains(ll, "turn"), strings.Contains(ll, "relay"),
+		strings.Contains(ll, "сесси"):
+		return roleRelay
+	case strings.Contains(ll, "vps"), strings.Contains(ll, "сервер"),
+		strings.Contains(ll, "wireguard"), strings.Contains(ll, "dtls"),
+		strings.Contains(ll, "подключение"):
+		return roleVPS
+	default:
+		return roleDest
+	}
+}
+
+// isPublicAddress — адрес, который стоит скрывать: не loopback, не
+// unspecified, не приватный, не link-local и не multicast.
+func isPublicAddress(addr netip.Addr) bool {
+	return !addr.IsLoopback() && !addr.IsUnspecified() && !addr.IsPrivate() &&
+		!addr.IsLinkLocalUnicast() && !addr.IsLinkLocalMulticast() && !addr.IsMulticast()
 }
 
 // splitEndpointToken разбирает IPv4, [IPv6]:port, голый IPv6 и host:port.

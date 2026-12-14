@@ -3,6 +3,12 @@
 # Cap 50 active lines; maintain.md moves superseded/expired ones to the Archive section.
 # Format: `D<n> <YYYY-MM-DD> [scope] decision — why. (Supersedes D<m>.)`
 
+- D35 2026-12-14 [logs] exported IP aliases are keyed by host, not role: one address → one
+  placeholder across the file regardless of port/role, and a final catch-all redacts every
+  remaining public IPv4/IPv6 (loopback/private/link-local kept). At the export boundary 0x1A maps
+  to `→` (legacy «Подключение») and other C0/DEL/C1 controls are stripped into valid UTF-8.
+  (S33; supersedes the role-scoped part of D34.)
+
 - D34 2026-12-14 [logs, security] the live GUI log never receives WireGuard config content:
   `readStream` consumes the ╔…╚ block (decorated or frame-less lines recognized by WG key/section
   shape), logs only a status, and stops suppressing at the next ordinary diagnostic line or after

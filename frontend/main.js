@@ -840,7 +840,7 @@ async function connect() {
       log(`VK Teams: ${n} потоков (${n / 9} × 9), вход и ссылки не нужны — звонок создаётся автоматически.`, 'info');
     }
 
-    log('Подключение  ' + srv + ' (' + (connMode === 'raw' ? 'RAW' : 'WireGuard') + ')', 'info');
+    log('Подключение → ' + srv + ' (' + (connMode === 'raw' ? 'RAW' : 'WireGuard') + ')', 'info');
     if (connMode === 'raw') {
       log('RAW: сервер должен быть развёрнут с -listen-raw (порт ' + rawPort + ').', 'info');
     }
