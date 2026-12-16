@@ -20,3 +20,7 @@ webview2_captcha/
 
 # Upstream clone (sync.yml)
 upstream/
+
+# RepoResident temporary files
+.agent/scratch/*
+!.agent/scratch/.gitkeep
