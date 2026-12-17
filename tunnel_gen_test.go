@@ -283,6 +283,27 @@ func TestWrapAuthStateResetsOnNewGeneration(t *testing.T) {
 	}
 }
 
+// Запоздавшая критическая остановка старого поколения не должна трогать
+// новое подключение.
+func TestStaleHandleCriticalDoesNotStopNewGeneration(t *testing.T) {
+	a := &App{}
+	a.tunnelGen = 2
+	a.tunnelRunning = true
+
+	a.handleCritical(1, "⚠ Неверный пароль или несовместимый WRAP. Остановка.")
+
+	a.tunnelMu.Lock()
+	stopped := a.stopRequested
+	running := a.tunnelRunning
+	a.tunnelMu.Unlock()
+	if stopped {
+		t.Fatal("остановка старого поколения выставила stopRequested новому")
+	}
+	if !running {
+		t.Fatal("остановка старого поколения изменила состояние нового подключения")
+	}
+}
+
 // Поздний вывод старого процесса не должен менять состояние нового: пайпы
 // дочитываются до EOF, но все мутации отбрасываются.
 func TestLateStreamOutputOfOldProcessDoesNotMutateState(t *testing.T) {

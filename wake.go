@@ -125,7 +125,7 @@ func (a *App) ensureRestart(reason string) {
 	}
 	now := time.Now().UnixMilli()
 	if shouldHaltRestarts(attempts, maxRestartAttempts, lastActiveAt, now, int64(restartStaleWindow/time.Millisecond)) {
-		a.handleCritical("⚠ Много неудачных перезапусков — туннель остановлен. Проверьте сеть/пароль.")
+		a.handleCritical(gen, "⚠ Много неудачных перезапусков — туннель остановлен. Проверьте сеть/пароль.")
 		return
 	}
 
@@ -208,7 +208,7 @@ func (a *App) restartAfterExit(reason string, invalidGen uint64) bool {
 	}
 	now := time.Now().UnixMilli()
 	if shouldHaltRestarts(attempts, maxRestartAttempts, lastActiveAt, now, int64(restartStaleWindow/time.Millisecond)) {
-		a.handleCritical("⚠ Много неудачных перезапусков — туннель остановлен. Проверьте сеть/пароль.")
+		a.handleCritical(invalidGen, "⚠ Много неудачных перезапусков — туннель остановлен. Проверьте сеть/пароль.")
 		return false
 	}
 

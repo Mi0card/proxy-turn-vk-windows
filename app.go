@@ -29,7 +29,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const AppVersion = "0.3.8.1"
+const AppVersion = "0.3.8.2"
 
 const (
 	defaultRawPort        = "56003"
@@ -2235,7 +2235,7 @@ func (a *App) checkCircuitBreaker(line string, gen uint64) {
 	case strings.Contains(ll, "wrap") && strings.Contains(ll, "timeout"):
 		a.wrapTimeoutCount++
 		if a.wrapTimeoutCount >= 3 && !a.authConfirmed && now-a.procStartedAt > 30_000 {
-			go a.handleCritical("⚠ Неверный пароль или несовместимый WRAP. Остановка.")
+			go a.handleCritical(gen, "⚠ Неверный пароль или несовместимый WRAP. Остановка.")
 		}
 	case strings.Contains(ll, "call not found") || (strings.Contains(ll, "9000") && strings.Contains(ll, "error")):
 		// hash error — можно добавить переключение хеша в будущем
@@ -2297,9 +2297,17 @@ func (a *App) requestDeadRestartLocked(reason string) bool {
 	return true
 }
 
-func (a *App) handleCritical(msg string) {
+// handleCritical останавливает туннель поколения gen. Проверка поколения
+// входит в саму остановку: поздняя горутина старого процесса не должна
+// останавливать уже запущенное новое подключение.
+func (a *App) handleCritical(gen uint64, msg string) {
+	if !a.tunnelGenCurrent(gen) {
+		return
+	}
 	a.log(msg, "error")
-	a.TunnelStop()
+	if err := a.tunnelStopGeneration(gen); err != nil {
+		a.log("⚠ Не удалось остановить туннель: "+err.Error(), "error")
+	}
 }
 
 // ── Watchdog ──────────────────────────────────────────────────────────────────
@@ -2609,8 +2617,23 @@ func (a *App) TunnelStop() string {
 // закрывается только после cmd.Wait(), т.е. процесс гарантированно дождан.
 // Если подтвердить не удалось, состояние НЕ сбрасывается, а возвращается ошибка.
 func (a *App) tunnelStop() error {
+	return a.tunnelStopGen(0, false)
+}
+
+// tunnelStopGeneration останавливает туннель только если поколение gen всё
+// ещё текущее. Проверка и установка гейта — одна секция tunnelMu, поэтому
+// запоздавшая остановка старого поколения не заденет новое подключение.
+func (a *App) tunnelStopGeneration(gen uint64) error {
+	return a.tunnelStopGen(gen, true)
+}
+
+func (a *App) tunnelStopGen(expectedGen uint64, checkGen bool) error {
 	for round := 0; round < tunnelStopMaxRounds; round++ {
 		a.tunnelMu.Lock()
+		if checkGen && a.tunnelGen != expectedGen {
+			a.tunnelMu.Unlock()
+			return nil
+		}
 		// Между раундами пользователь мог запустить туннель вручную — это
 		// единственный путь, снимающий гейт; тогда не мешаем.
 		if round > 0 && !a.stopRequested {
