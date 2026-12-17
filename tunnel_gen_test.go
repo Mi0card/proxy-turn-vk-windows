@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"strings"
@@ -134,6 +135,151 @@ func TestCheckCircuitBreakerIgnoresStaleGen(t *testing.T) {
 	a.checkCircuitBreaker("flood control", 5)
 	if a.floodCount != 1 {
 		t.Fatalf("floodCount = %d после текущей строки, ожидался 1", a.floodCount)
+	}
+}
+
+func waitTunnelStopped(a *App, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		a.tunnelMu.Lock()
+		stopped := a.stopRequested
+		a.tunnelMu.Unlock()
+		if stopped {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// 23 здоровых воркера и 4 падающих с WRAP_AUTH_TIMEOUT: ошибки отдельных
+// воркеров не должны останавливать туннель, который уже подтвердил авторизацию.
+func TestWrapAuthTimeoutDoesNotStopTunnelWithHealthyWorkers(t *testing.T) {
+	const gen uint64 = 9
+	a := &App{}
+	a.tunnelGen = gen
+	a.totalWorkers = 27
+	a.tunnelRunning = true
+	a.procStartedAt = time.Now().Add(-time.Minute).UnixMilli()
+
+	var registrations strings.Builder
+	for i := 1; i <= 24; i++ {
+		fmt.Fprintf(&registrations, "[ДИСП] Воркер #%d зарегистрирован (всего: %d)\n", i, i)
+	}
+	registrations.WriteString("[ДИСП] Воркер #24 отключён (осталось: 23)\n")
+	a.readStreamWithLog(strings.NewReader(registrations.String()), time.Now(), gen, func(string, string) {})
+
+	a.tunnelMu.Lock()
+	active := a.activeWorkers
+	confirmed := a.authConfirmed
+	lastActive := a.lastActiveAt
+	a.tunnelMu.Unlock()
+	if active != 23 {
+		t.Fatalf("activeWorkers = %d, ожидалось 23", active)
+	}
+	if !confirmed {
+		t.Fatal("положительное число воркеров не подтвердило авторизацию")
+	}
+	if lastActive == 0 {
+		t.Fatal("активность воркеров не обновила lastActiveAt")
+	}
+
+	var wraps strings.Builder
+	for i := 0; i < 8; i++ {
+		fmt.Fprintf(&wraps, "[ВОРКЕР #%d] WRAP_AUTH_TIMEOUT: DTLS timeout, пароль/WRAP не подтверждён\n", i+1)
+	}
+	a.readStreamWithLog(strings.NewReader(wraps.String()), time.Now(), gen, func(string, string) {})
+	time.Sleep(100 * time.Millisecond)
+
+	a.tunnelMu.Lock()
+	stopped := a.stopRequested
+	wrapCount := a.wrapTimeoutCount
+	active = a.activeWorkers
+	a.tunnelMu.Unlock()
+	if stopped {
+		t.Fatal("WRAP-таймауты части воркеров остановили здоровый туннель")
+	}
+	if wrapCount != 8 {
+		t.Fatalf("wrapTimeoutCount = %d, ожидалось 8", wrapCount)
+	}
+	if active != 23 {
+		t.Fatalf("activeWorkers = %d после WRAP-таймаутов, ожидалось 23", active)
+	}
+}
+
+// Если ни один воркер не авторизовался, серия WRAP_AUTH_TIMEOUT по-прежнему
+// распознаётся как неверный пароль и останавливает туннель.
+func TestWrapAuthTimeoutStopsUnAuthenticatedTunnel(t *testing.T) {
+	const gen uint64 = 4
+	a := &App{}
+	a.tunnelGen = gen
+	a.totalWorkers = 27
+	a.tunnelRunning = true
+	a.procStartedAt = time.Now().Add(-time.Minute).UnixMilli()
+
+	var wraps strings.Builder
+	for i := 0; i < 3; i++ {
+		fmt.Fprintf(&wraps, "[ВОРКЕР #%d] WRAP_AUTH_TIMEOUT: DTLS timeout, пароль/WRAP не подтверждён\n", i+1)
+	}
+	a.readStreamWithLog(strings.NewReader(wraps.String()), time.Now(), gen, func(string, string) {})
+
+	if !waitTunnelStopped(a, 2*time.Second) {
+		t.Fatal("без успешной авторизации WRAP-таймауты не остановили туннель")
+	}
+}
+
+// Новое поколение начинает с неподтверждённой авторизацией: успех старого
+// поколения не защищает его от WRAP-таймаутов, а позднее событие старого
+// поколения не может подтвердить авторизацию нового.
+func TestWrapAuthStateResetsOnNewGeneration(t *testing.T) {
+	a := &App{}
+	a.tunnelGen = 1
+	a.totalWorkers = 27
+	a.tunnelRunning = true
+	a.procStartedAt = time.Now().Add(-time.Minute).UnixMilli()
+
+	if !a.setActiveWorkers(1, 23) {
+		t.Fatal("текущее поколение не опубликовало воркеров")
+	}
+	a.tunnelMu.Lock()
+	confirmed := a.authConfirmed
+	a.tunnelMu.Unlock()
+	if !confirmed {
+		t.Fatal("авторизация первого поколения не подтверждена")
+	}
+
+	a.tunnelMu.Lock()
+	pc, ws := a.invalidateTunnelLocked()
+	gen := a.tunnelGen
+	confirmed = a.authConfirmed
+	a.procStartedAt = time.Now().Add(-time.Minute).UnixMilli()
+	a.lastActiveAt = 0
+	a.tunnelRunning = true
+	a.tunnelMu.Unlock()
+	stopTunnelResources(pc, ws)
+	if confirmed {
+		t.Fatal("новое поколение унаследовало подтверждение авторизации")
+	}
+
+	if a.setActiveWorkers(1, 23) {
+		t.Fatal("устаревшее поколение подтвердило авторизацию нового")
+	}
+	a.tunnelMu.Lock()
+	confirmed = a.authConfirmed
+	a.tunnelMu.Unlock()
+	if confirmed {
+		t.Fatal("событие старого поколения подтвердило авторизацию нового")
+	}
+
+	var wraps strings.Builder
+	for i := 0; i < 3; i++ {
+		fmt.Fprintf(&wraps, "[ВОРКЕР #%d] WRAP_AUTH_TIMEOUT: DTLS timeout, пароль/WRAP не подтверждён\n", i+1)
+	}
+	a.readStreamWithLog(strings.NewReader(wraps.String()), time.Now(), gen, func(string, string) {})
+	if !waitTunnelStopped(a, 2*time.Second) {
+		t.Fatal("WRAP-таймауты нового поколения не остановили неавторизованный туннель")
 	}
 }
 

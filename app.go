@@ -29,7 +29,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const AppVersion = "0.3.8"
+const AppVersion = "0.3.8.1"
 
 const (
 	defaultRawPort        = "56003"
@@ -260,6 +260,7 @@ type App struct {
 	procStartedAt   int64 // unix ms запуска процесса
 	lastCBReset     int64 // unix ms последнего сброса circuit breaker
 	activeWorkers   int
+	authConfirmed   bool // текущее поколение подтвердило хотя бы одну успешную авторизацию
 
 	// Автовосстановление: wake-монитор + single-flight перезапуска
 	wakeStop   chan struct{}
@@ -1592,6 +1593,7 @@ func (a *App) startTunnelLocked(
 		connMode, rawPort, vkAuth, accountPerHash, vkCredsFile}
 	a.procStartedAt = time.Now().UnixMilli()
 	a.lastActiveAt = 0
+	a.authConfirmed = false
 	a.floodCount = 0
 	a.mismatchCount = 0
 	a.refusedCount = 0
@@ -2019,6 +2021,7 @@ func (a *App) invalidateTunnelLocked() (context.CancelFunc, chan struct{}) {
 	a.tunnelPaused = false
 	a.tunnelProc = nil
 	a.tunnelStdin = nil
+	a.authConfirmed = false
 	a.lastTrafficMB = 0
 	a.lastStatTime = time.Time{}
 	a.captchaOpen.Store(false)
@@ -2065,6 +2068,12 @@ func (a *App) setActiveWorkers(gen uint64, n int) bool {
 	ok := a.withTunnelGen(gen, func() {
 		a.activeWorkers = n
 		total = a.totalWorkers
+		if n > 0 {
+			a.authConfirmed = true
+			a.lastActiveAt = time.Now().UnixMilli()
+			a.restartAttempts = 0
+			a.deadlineWorkers = nil // живая активность снимает подозрение на «смерть»
+		}
 	})
 	if ok && a.ctx != nil {
 		runtime.EventsEmit(a.ctx, "tunnel:workers", WorkerStats{Active: n, Total: total})
@@ -2225,17 +2234,8 @@ func (a *App) checkCircuitBreaker(line string, gen uint64) {
 		}
 	case strings.Contains(ll, "wrap") && strings.Contains(ll, "timeout"):
 		a.wrapTimeoutCount++
-		if a.wrapTimeoutCount >= 3 && a.lastActiveAt == 0 && time.Now().UnixMilli()-a.procStartedAt > 30_000 {
+		if a.wrapTimeoutCount >= 3 && !a.authConfirmed && now-a.procStartedAt > 30_000 {
 			go a.handleCritical("⚠ Неверный пароль или несовместимый WRAP. Остановка.")
-		}
-	case strings.Contains(ll, "активных:"):
-		// Парсим активных воркеров для lastActiveAt
-		if strings.Contains(ll, "активных: 0") || strings.Contains(ll, "активных:0") {
-			// не обновляем
-		} else {
-			a.lastActiveAt = time.Now().UnixMilli()
-			a.restartAttempts = 0
-			a.deadlineWorkers = nil // живая активность снимает подозрение на «смерть»
 		}
 	case strings.Contains(ll, "call not found") || (strings.Contains(ll, "9000") && strings.Contains(ll, "error")):
 		// hash error — можно добавить переключение хеша в будущем

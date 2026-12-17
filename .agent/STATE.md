@@ -1,15 +1,14 @@
 # State — the single source of "now". Rewritten IN FULL at every session END. Cap: 40 lines.
 <!-- History belongs in journal/. Contradicts git log/journal? Trust git, note the crash there. -->
 
-Session: 33
+Session: 34
 Focus: WinDTT — Wails GUI client for a WireGuard/RAW-over-VK-TURN tunnel (proxies, routing, VPS deploy)
-Active: none. S33 fixed log export (design 008 follow-up): IP aliases are host-keyed with a
-        catch-all public-IPv4/IPv6 pass (GUI «Подключение», TURN/relay/session/DTLS lines),
-        0x1A in «Подключение» replaced with → at source and mapped at export, other controls
-        stripped, UTF-8; fixture; test/vet/build/node green; 25f0f69 committed; dev→main pushed.
-Next: (1) fresh-export smoke: connect, save General + Connections, check no raw VPS/TURN IPs and
-      DTLS/READY/first WG reply present; (2) live VPS/unified smoke; (3) macOS run-check + CI;
-      (4) maintenance due: archive stale DECISIONS.
+Active: none. S34 fixed issue #13 (v0.3.8.1): WRAP_AUTH_TIMEOUT no longer stops a generation that
+        has authenticated workers (positive count updates lastActiveAt/authConfirmed); reset on new
+        gen; tests cover 23/4, total failure, restart; root test/vet/build + race green.
+Next: (1) live VPS smoke for issue #13 with mixed healthy/failed workers; (2) fresh-export smoke:
+      connect, save General + Connections, check no raw VPS/TURN IPs and DTLS/READY/first WG reply;
+      (3) macOS run-check + CI; (4) maintenance due: archive stale DECISIONS.
 Blocked: live VK/VPS and macOS unavailable on this host; native dialog automation not run here
 
 ## Watch-outs (≤5 — things the next session must know; prune ruthlessly)
@@ -29,11 +28,12 @@ Blocked: live VK/VPS and macOS unavailable on this host; native dialog automatio
   wake); async tails need withTunnelGen.
 
 ## Recently shipped (≤3 one-liners; anything older lives in the journal)
+- S34: issue #13 / v0.3.8.1 — `setActiveWorkers` updates `lastActiveAt`/`authConfirmed` on positive
+  counts; WRAP_AUTH_TIMEOUT stops only unauthenticated generations; state resets per generation.
 - S33: host-keyed IP aliases + catch-all redaction, control-char cleanup at export, 0x1A→→ in
   `frontend/main.js`; 0.3.8 fixture. Sanitizer still ONLY in `writeLogExport`.
 - S32: log privacy (design 008) — `readStreamWithLog` suppresses the WG box, `maskLaunchArgs`
   masks credentials; WG/settings saves stay verbatim.
-- S31: routing text mode (design 007) — `ruleset_text.go`, single toggle, `=`/`->` separator; committed ffb3e1f.
 
 ## Recently audited (cleared — stop re-litigating)
 - S31: hostile review of the routing-text diff; 2 real issues fixed (stale textarea after config
